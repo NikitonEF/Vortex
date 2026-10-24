@@ -361,3 +361,13 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# Базы данных и модели Vortex
+*.db
+*.db-shm
+*.db-wal
+*.gguf
+models/
+.vortex/
+
+Vortex.llama/
