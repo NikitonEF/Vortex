@@ -1,3 +1,6 @@
 <Solution>
   <Project Path="Vortex.App/Vortex.App.csproj" />
+  <Project Path="Vortex.Core/Vortex.Core.csproj" Id="3bc8d43a-ccbb-4c4d-bc19-1e00ceb5cde2" />
+  <Project Path="Vortex.Data/Vortex.Data.csproj" Id="6bfffd0a-7891-4168-93c1-958d749a4d36" />
+  <Project Path="Vortex.Tests/Vortex.Tests.csproj" Id="fe3e57aa-6fb7-4118-9bd3-fdcc878a8f72" />
 </Solution>

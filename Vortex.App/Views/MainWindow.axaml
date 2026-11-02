@@ -1,8 +1,9 @@
 ﻿<Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="Vortex.App.Views.MainWindow"
-        Title="Vortex Graph Test" Width="800" Height="600">
-    <Grid x:Name="MainGrid">
-        <NativeWebView x:Name="Web" />
-    </Grid>
+        Title="Vortex" Width="1000" Height="650">
+    <TextBlock Text="Vortex"
+               HorizontalAlignment="Center"
+               VerticalAlignment="Center"
+               FontSize="32" />
 </Window>
