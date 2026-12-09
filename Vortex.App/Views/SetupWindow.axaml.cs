@@ -42,6 +42,9 @@ public partial class SetupWindow : Window
         var path = PathBox.Text?.Trim() ?? "";
         var result = LibraryValidator.Validate(path);
 
+        if (LastAccessCheck.Query() == LastAccessState.Disabled)
+            result.Warnings.Add(LastAccessCheck.DisabledWarning);
+
         ErrorText.Text = string.Join("\n", result.Errors);
         ErrorText.IsVisible = result.Errors.Count > 0;
         WarningText.Text = string.Join("\n", result.Warnings);
@@ -55,6 +58,6 @@ public partial class SetupWindow : Window
             return;
         }
 
-        LibraryChosen?.Invoke(path);
+        LibraryChosen?.Invoke(LibraryPaths.ResolveRoot(path));
     }
 }

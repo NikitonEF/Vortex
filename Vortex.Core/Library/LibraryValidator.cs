@@ -80,7 +80,20 @@ public static class LibraryValidator
             result.Errors.Add("В эту папку нельзя записывать. Выберите другую.");
             return result;
         }
-
+        
+        try
+        {
+            var target = LibraryPaths.ResolveRoot(full);
+            if (Directory.Exists(target)
+                && !new LibraryPaths(target).Exists
+                && Directory.EnumerateFileSystemEntries(target).Any())
+            {
+                result.Warnings.Add($"Папка {target} уже существует и содержит другие файлы. " +
+                                    "Vortex добавит в неё Library и .vortex.");
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        
         var free = (freeSpaceProvider ?? GetFreeSpace)(full);
         if (free is long f)
         {

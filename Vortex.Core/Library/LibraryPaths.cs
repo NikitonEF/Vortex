@@ -14,6 +14,20 @@ public sealed class LibraryPaths
 
     public bool Exists => Directory.Exists(LibraryDir) && Directory.Exists(ServiceDir);
 
+    /// <summary>
+    /// Из папки, выбранной пользователем, получает корень библиотеки:
+    /// сама папка, если она уже называется Vortex или уже является библиотекой,
+    /// иначе подпапка Vortex внутри неё.
+    /// </summary>
+    public static string ResolveRoot(string chosenFolder)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(chosenFolder));
+        if (string.Equals(Path.GetFileName(full), "Vortex", StringComparison.OrdinalIgnoreCase)
+            || new LibraryPaths(full).Exists)
+            return full;
+        return Path.Combine(full, "Vortex");
+    }
+
     public void EnsureCreated()
     {
         Directory.CreateDirectory(LibraryDir);
