@@ -8,4 +8,9 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
     }
+
+    public MainWindow(string libraryRoot) : this()
+    {
+        RootText.Text = $"Библиотека: {libraryRoot}";
+    }
 }

@@ -1,27 +1,58 @@
 ﻿using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
-using Vortex.App.ViewModels;
+using Serilog;
+using Vortex.App.Services;
 using Vortex.App.Views;
+using Vortex.Core.Library;
+using Vortex.Core.Settings;
 
 namespace Vortex.App;
 
 public partial class App : Application
 {
-    public override void Initialize()
-    {
-        AvaloniaXamlLoader.Load(this);
-    }
+    public override void Initialize() => AvaloniaXamlLoader.Load(this);
 
     public override void OnFrameworkInitializationCompleted()
     {
-
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            desktop.MainWindow = new MainWindow
+            var store = new JsonSettingsStore(AppPaths.SettingsFile);
+            var settings = store.Load();
+
+            string? reason = null;
+
+            if (!string.IsNullOrWhiteSpace(settings.LibraryRoot))
             {
-                DataContext = new MainViewModel(),
+                var paths = new LibraryPaths(settings.LibraryRoot);
+                if (paths.Exists)
+                {
+                    Log.Information("Библиотека: {Root}", paths.Root);
+                    desktop.MainWindow = new MainWindow(paths.Root);
+                    base.OnFrameworkInitializationCompleted();
+                    return;
+                }
+
+                Log.Warning("Библиотека не найдена: {Root}", settings.LibraryRoot);
+                reason = $"Библиотека не найдена: {settings.LibraryRoot}. " +
+                         "Подключите диск или выберите другую папку.";
+            }
+
+            var setup = new SetupWindow(reason);
+            setup.LibraryChosen += root =>
+            {
+                var paths = new LibraryPaths(root);
+                paths.EnsureCreated();
+                settings.LibraryRoot = paths.Root;
+                store.Save(settings);
+                Log.Information("Библиотека создана: {Root}", paths.Root);
+
+                var main = new MainWindow(paths.Root);
+                desktop.MainWindow = main;
+                main.Show();
+                setup.Close();
             };
+            desktop.MainWindow = setup;
         }
 
         base.OnFrameworkInitializationCompleted();

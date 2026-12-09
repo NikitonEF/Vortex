@@ -1,0 +1,22 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Vortex.App.Views.SetupWindow"
+        Title="Vortex: выбор папки библиотеки"
+        Width="640" Height="440"
+        WindowStartupLocation="CenterScreen"
+        CanResize="False">
+    <StackPanel Margin="24" Spacing="12">
+        <TextBlock Text="Где хранить библиотеку Vortex?" FontSize="22" FontWeight="SemiBold" />
+        <TextBlock x:Name="ReasonText" IsVisible="False" Foreground="OrangeRed" TextWrapping="Wrap" />
+        <TextBlock TextWrapping="Wrap"
+                   Text="Выберите папку на диске, где достаточно места (например, D:\Vortex). Vortex создаст в ней папку Library для ваших файлов и скрытую служебную папку .vortex с базой данных и моделями." />
+        <Grid ColumnDefinitions="*,Auto">
+            <TextBox x:Name="PathBox" />
+            <Button Grid.Column="1" Content="Обзор…" Margin="8,0,0,0" Click="OnBrowse" />
+        </Grid>
+        <TextBlock x:Name="ErrorText" Foreground="OrangeRed" TextWrapping="Wrap" IsVisible="False" />
+        <TextBlock x:Name="WarningText" Foreground="Goldenrod" TextWrapping="Wrap" IsVisible="False" />
+        <CheckBox x:Name="IgnoreWarnings" Content="Я понимаю риски, продолжить" IsVisible="False" />
+        <Button Content="Создать библиотеку" HorizontalAlignment="Right" Click="OnCreate" />
+    </StackPanel>
+</Window>
