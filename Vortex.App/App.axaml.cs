@@ -6,6 +6,7 @@ using Vortex.App.Services;
 using Vortex.App.Views;
 using Vortex.Core.Library;
 using Vortex.Core.Settings;
+using Vortex.Data;
 
 namespace Vortex.App;
 
@@ -28,6 +29,7 @@ public partial class App : Application
                 if (paths.Exists)
                 {
                     Log.Information("Библиотека: {Root}", paths.Root);
+                    InitDatabase(paths);
                     desktop.MainWindow = new MainWindow(paths.Root);
                     base.OnFrameworkInitializationCompleted();
                     return;
@@ -43,6 +45,7 @@ public partial class App : Application
             {
                 var paths = new LibraryPaths(root);
                 paths.EnsureCreated();
+                InitDatabase(paths);
                 settings.LibraryRoot = paths.Root;
                 store.Save(settings);
                 Log.Information("Библиотека создана: {Root}", paths.Root);
@@ -56,5 +59,12 @@ public partial class App : Application
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    private static void InitDatabase(LibraryPaths paths)
+    {
+        var db = new VortexDatabase(paths.DatabasePath);
+        var version = db.Initialize();
+        Log.Information("База данных: {Path}, версия схемы {Version}", db.FilePath, version);
     }
 }
