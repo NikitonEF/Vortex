@@ -5,6 +5,8 @@ namespace Vortex.Core.Import;
 
 public sealed record ImportedFile(string FullPath, string RelativePath, string Sha256, long SizeBytes);
 
+public sealed record CopyInfo(string Sha256, long SizeBytes);
+
 /// <summary>Копия не совпала с оригиналом по SHA-256 (битая запись, сбой диска).</summary>
 public sealed class CopyVerificationException : IOException
 {
@@ -43,16 +45,70 @@ public sealed class FileImporter
         if (IsInside(source, library.Root))
             throw new ArgumentException("Файл уже находится внутри библиотеки Vortex.", nameof(sourcePath));
 
+        Directory.CreateDirectory(library.LibraryDir);
+        var tmpDir = Path.Combine(library.ServiceDir, "tmp");
+        Directory.CreateDirectory(tmpDir);
+        var tmpPath = Path.Combine(tmpDir, Guid.NewGuid().ToString("N") + ".part");
+
+        var info = await CopyToTempAsync(source, tmpPath, progress, ct); // при сбое сам удаляет tmpPath
+
+        try
+        {
+            var finalPath = UniquePath(library.LibraryDir, Path.GetFileName(source));
+            File.Move(tmpPath, finalPath);
+
+            return new ImportedFile(
+                finalPath,
+                Path.GetRelativePath(library.LibraryDir, finalPath),
+                info.Sha256,
+                info.SizeBytes);
+        }
+        catch
+        {
+            TryDelete(tmpPath);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Копирует файл в указанное место с той же проверкой SHA-256 (для восстановления оригинала).
+    /// Временный файл лежит рядом с целью (на том же диске). Если цель уже существует, бросает IOException.
+    /// </summary>
+    public async Task<CopyInfo> CopyVerifiedToAsync(
+        string sourcePath, string destinationPath,
+        IProgress<long>? progress = null, CancellationToken ct = default)
+    {
+        var source = Path.GetFullPath(sourcePath);
+        var destination = Path.GetFullPath(destinationPath);
+        var destDir = Path.GetDirectoryName(destination)
+                      ?? throw new ArgumentException("Некорректный путь назначения.", nameof(destinationPath));
+
+        Directory.CreateDirectory(destDir);
+        var tmpPath = Path.Combine(destDir, "." + Guid.NewGuid().ToString("N") + ".vortex-part");
+
+        var info = await CopyToTempAsync(source, tmpPath, progress, ct);
+
+        try
+        {
+            File.Move(tmpPath, destination);
+            return info;
+        }
+        catch
+        {
+            TryDelete(tmpPath);
+            throw;
+        }
+    }
+
+    /// <summary>Копирует source в tmpPath, считая хеш на лету, затем перечитывает копию и сверяет хеши.</summary>
+    private async Task<CopyInfo> CopyToTempAsync(
+        string source, string tmpPath, IProgress<long>? progress, CancellationToken ct)
+    {
         var before = new FileInfo(source);
         if (!before.Exists)
             throw new FileNotFoundException("Исходный файл не найден.", source);
         var sizeBefore = before.Length;
         var writtenBefore = before.LastWriteTimeUtc;
-
-        Directory.CreateDirectory(library.LibraryDir);
-        var tmpDir = Path.Combine(library.ServiceDir, "tmp");
-        Directory.CreateDirectory(tmpDir);
-        var tmpPath = Path.Combine(tmpDir, Guid.NewGuid().ToString("N") + ".part");
 
         try
         {
@@ -92,14 +148,7 @@ public sealed class FileImporter
             if (!string.Equals(copyHash, sourceHash, StringComparison.Ordinal))
                 throw new CopyVerificationException(source, sourceHash, copyHash);
 
-            var finalPath = UniquePath(library.LibraryDir, Path.GetFileName(source));
-            File.Move(tmpPath, finalPath);
-
-            return new ImportedFile(
-                finalPath,
-                Path.GetRelativePath(library.LibraryDir, finalPath),
-                sourceHash,
-                sizeBefore);
+            return new CopyInfo(sourceHash, sizeBefore);
         }
         catch
         {

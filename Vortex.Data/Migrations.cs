@@ -59,5 +59,30 @@ public static class Migrations
                 results       TEXT                         -- id результатов, JSON
             );
             """),
+
+        // Журнал операций. Допустимые значения kind и status проверяются в коде (OperationKind, OperationStatus),
+        // а не CHECK-ами: в SQLite CHECK нельзя изменить без пересоздания таблицы.
+        new Migration(2, "operations", """
+            CREATE TABLE operations (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind          TEXT    NOT NULL,            -- import (позже: delete_original ...)
+                status        TEXT    NOT NULL DEFAULT 'started',  -- started / completed / undone / failed
+                batch_id      TEXT,                        -- общий id пакетного импорта
+                started_at    TEXT    NOT NULL,
+                finished_at   TEXT,
+                source_path   TEXT,                        -- откуда взяли файл
+                file_id       INTEGER REFERENCES files(id) ON DELETE SET NULL,
+                rel_path      TEXT,                        -- где лежит копия (от Library)
+                content_hash  TEXT,                        -- SHA-256 копии на момент импорта
+                note          TEXT                         -- ошибка или пояснение
+            );
+            CREATE INDEX ix_operations_batch  ON operations(batch_id);
+            CREATE INDEX ix_operations_status ON operations(status);
+            """),
+
+        new Migration(3, "operations_parent", """
+            ALTER TABLE operations ADD COLUMN parent_id INTEGER REFERENCES operations(id) ON DELETE SET NULL;
+            CREATE INDEX ix_operations_parent ON operations(parent_id);
+            """),
     };
 }

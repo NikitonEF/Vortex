@@ -7,6 +7,7 @@ using Vortex.App.Views;
 using Vortex.Core.Library;
 using Vortex.Core.Settings;
 using Vortex.Data;
+using Vortex.Core.Import;
 
 namespace Vortex.App;
 
@@ -66,5 +67,9 @@ public partial class App : Application
         var db = new VortexDatabase(paths.DatabasePath);
         var version = db.Initialize();
         Log.Information("База данных: {Path}, версия схемы {Version}", db.FilePath, version);
+
+        var interrupted = new ImportService(db, paths).RecoverInterrupted();
+        if (interrupted > 0)
+            Log.Warning("Прерванных операций после прошлого запуска: {Count}", interrupted);
     }
 }

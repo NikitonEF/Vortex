@@ -8,6 +8,7 @@ public class DatabaseTests : IDisposable
 {
     private readonly string _tmp = Path.Combine(Path.GetTempPath(), "vortex-db-" + Guid.NewGuid().ToString("N"));
     private string DbFile => Path.Combine(_tmp, "vortex.db");
+    private static int Latest => Migrations.All.Max(m => m.Version);
 
     public DatabaseTests() => Directory.CreateDirectory(_tmp);
 
@@ -35,10 +36,10 @@ public class DatabaseTests : IDisposable
     public void Initialize_CreatesAllTables()
     {
         var db = new VortexDatabase(DbFile);
-        Assert.Equal(1, db.Initialize());
+        Assert.Equal(Latest, db.Initialize());
 
         using var c = db.OpenConnection();
-        foreach (var table in new[] { "files", "tags", "file_tags", "search_log", "schema_version" })
+        foreach (var table in new[] { "files", "tags", "file_tags", "search_log", "operations", "schema_version" })
             Assert.Equal(1, Scalar(c, $"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='{table}'"));
     }
 
@@ -51,11 +52,11 @@ public class DatabaseTests : IDisposable
         using (var c = db.OpenConnection())
             Exec(c, "INSERT INTO files (name, rel_path, added_at) VALUES ('a.txt', 'a.txt', '2026-01-01T00:00:00Z')");
 
-        Assert.Equal(1, new VortexDatabase(DbFile).Initialize());
+        Assert.Equal(Latest, new VortexDatabase(DbFile).Initialize());
 
         using var c2 = db.OpenConnection();
         Assert.Equal(1, Scalar(c2, "SELECT COUNT(*) FROM files"));
-        Assert.Equal(1, Scalar(c2, "SELECT COUNT(*) FROM schema_version"));
+        Assert.Equal(Latest, Scalar(c2, "SELECT COUNT(*) FROM schema_version"));
     }
 
     [Fact]
@@ -64,15 +65,16 @@ public class DatabaseTests : IDisposable
         var db = new VortexDatabase(DbFile);
         db.Initialize();
 
+        var next = Latest + 1;
         var extra = new List<Migration>(Migrations.All)
         {
-            new(2, "test", "CREATE TABLE extra_test (id INTEGER PRIMARY KEY);")
+            new(next, "test", "CREATE TABLE extra_test (id INTEGER PRIMARY KEY);")
         };
 
         using var c = db.OpenConnection();
-        Assert.Equal(2, Migrator.Migrate(c, extra));
-        Assert.Equal(2, Migrator.Migrate(c, extra)); // второй раз ничего не меняет
-        Assert.Equal(2, Scalar(c, "SELECT COUNT(*) FROM schema_version"));
+        Assert.Equal(next, Migrator.Migrate(c, extra));
+        Assert.Equal(next, Migrator.Migrate(c, extra)); // второй раз ничего не меняет
+        Assert.Equal(next, Scalar(c, "SELECT COUNT(*) FROM schema_version"));
     }
 
     [Fact]
@@ -83,13 +85,13 @@ public class DatabaseTests : IDisposable
 
         var broken = new List<Migration>(Migrations.All)
         {
-            new(2, "broken", "CREATE TABLE ok_table (id INTEGER); THIS IS NOT SQL;")
+            new(Latest + 1, "broken", "CREATE TABLE ok_table (id INTEGER); THIS IS NOT SQL;")
         };
 
         using var c = db.OpenConnection();
         Assert.ThrowsAny<Exception>(() => Migrator.Migrate(c, broken));
 
-        Assert.Equal(1, Migrator.CurrentVersion(c));
+        Assert.Equal(Latest, Migrator.CurrentVersion(c));
         Assert.Equal(0, Scalar(c, "SELECT COUNT(*) FROM sqlite_master WHERE name='ok_table'"));
     }
 

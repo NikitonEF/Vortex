@@ -10,8 +10,4 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
   </ItemGroup>
 
-  <ItemGroup>
-    <ProjectReference Include="..\Vortex.Core\Vortex.Core.csproj" />
-  </ItemGroup>
-
 </Project>
