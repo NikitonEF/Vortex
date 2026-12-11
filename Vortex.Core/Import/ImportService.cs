@@ -1,5 +1,6 @@
 ﻿using Vortex.Core.Journal;
 using Vortex.Core.Library;
+using Vortex.Core.Tags;
 using Vortex.Data;
 
 namespace Vortex.Core.Import;
@@ -55,7 +56,9 @@ public sealed class ImportService
         ImportedFile imported;
         try
         {
-            imported = await _importer.CopyVerifiedAsync(source, _library, progress, ct);
+            var subfolder = LibraryLayout.SubfolderFor(
+                Path.GetFileName(source), File.GetLastWriteTimeUtc(source), DateTime.UtcNow);
+            imported = await _importer.CopyVerifiedAsync(source, _library, progress, ct, subfolder);
         }
         catch (Exception ex)
         {
@@ -66,7 +69,9 @@ public sealed class ImportService
         long fileId;
         try
         {
-            fileId = Journal.CompleteImport(opId, imported);
+            var tags = SystemTagger.GetTagNames(
+                Path.GetFileName(imported.FullPath), imported.SizeBytes, File.GetLastWriteTimeUtc(imported.FullPath));
+            fileId = Journal.CompleteImport(opId, imported, tags);
         }
         catch (Exception ex)
         {
@@ -164,6 +169,7 @@ public sealed class ImportService
         if (!File.Exists(copyPath))
         {
             outcome = UndoOutcome.AlreadyGone;
+            RemoveEmptyFolders(copyPath);
         }
         else
         {
@@ -174,11 +180,13 @@ public sealed class ImportService
             if (copyUntouched && originalStillThere)
             {
                 File.Delete(copyPath);
+                RemoveEmptyFolders(copyPath);
                 outcome = UndoOutcome.Deleted;
             }
             else
             {
                 trashPath = MoveToTrash(copyPath, op.Id);
+                RemoveEmptyFolders(copyPath);
                 outcome = UndoOutcome.MovedToTrash;
             }
         }
@@ -266,6 +274,30 @@ public sealed class ImportService
         }
 
         return Journal.FailInterrupted();
+    }
+
+    /// <summary>
+    /// После удаления файла убирает опустевшие папки вверх по дереву, но только внутри Library
+    /// и никогда сам Library. Папка, в которой остались другие файлы, не трогается.
+    /// </summary>
+    private void RemoveEmptyFolders(string filePath)
+    {
+        var libraryDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_library.LibraryDir));
+        var prefix = libraryDir + Path.DirectorySeparatorChar;
+        var dir = Path.GetDirectoryName(filePath);
+
+        while (!string.IsNullOrEmpty(dir) && dir.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (Directory.EnumerateFileSystemEntries(dir).Any()) return;
+                Directory.Delete(dir);
+            }
+            catch (IOException) { return; }
+            catch (UnauthorizedAccessException) { return; }
+
+            dir = Path.GetDirectoryName(dir);
+        }
     }
 
     private string MoveToTrash(string path, long operationId)

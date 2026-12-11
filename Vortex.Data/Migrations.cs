@@ -84,5 +84,12 @@ public static class Migrations
             ALTER TABLE operations ADD COLUMN parent_id INTEGER REFERENCES operations(id) ON DELETE SET NULL;
             CREATE INDEX ix_operations_parent ON operations(parent_id);
             """),
+
+        // Нормализованное имя тега: без лишних пробелов, в нижнем регистре (в том числе кириллица).
+        // UNIQUE на name в SQLite различает регистр, поэтому уникальность держим по name_norm.
+        new Migration(4, "tags_name_norm", """
+            ALTER TABLE tags ADD COLUMN name_norm TEXT;
+            CREATE UNIQUE INDEX ux_tags_name_norm ON tags(name_norm);
+            """),
     };
 }

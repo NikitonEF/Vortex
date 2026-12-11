@@ -66,7 +66,7 @@ public class ImportServiceTests : IDisposable
 
         var r = await _service.ImportAsync(src);
 
-        Assert.Equal(1, Count("SELECT COUNT(*) FROM files WHERE rel_path = 'a.txt'"));
+        Assert.Equal(1, Count("SELECT COUNT(*) FROM files WHERE name = 'a.txt'"));
         var op = _service.Journal.Get(r.OperationId)!;
         Assert.Equal(OperationStatus.Completed, op.Status);
         Assert.Equal(r.FileId, op.FileId);
@@ -81,13 +81,13 @@ public class ImportServiceTests : IDisposable
         var originalBytes = File.ReadAllBytes(src);
 
         var r = await _service.ImportAsync(src);
-        Exec("INSERT INTO tags (id, name) VALUES (1, 'Текст')");
-        Exec($"INSERT INTO file_tags (file_id, tag_id) VALUES ({r.FileId}, 1)");
+        Exec("INSERT INTO tags (id, name) VALUES (100, 'Текст')");
+        Exec($"INSERT INTO file_tags (file_id, tag_id) VALUES ({r.FileId}, 100)");
 
         var undo = await _service.UndoAsync(r.OperationId);
 
         Assert.Equal(UndoOutcome.Deleted, undo.Outcome);
-        Assert.Empty(Directory.GetFiles(_lib.LibraryDir));
+        Assert.Empty(Directory.GetFiles(_lib.LibraryDir, "*", SearchOption.AllDirectories));
         Assert.Empty(Directory.GetFiles(TmpDir));
         Assert.Equal(0, Count("SELECT COUNT(*) FROM files"));
         Assert.Equal(0, Count("SELECT COUNT(*) FROM file_tags"));
@@ -106,7 +106,7 @@ public class ImportServiceTests : IDisposable
         Assert.Equal(UndoOutcome.MovedToTrash, undo.Outcome);
         Assert.True(File.Exists(undo.TrashPath));
         Assert.Contains("мои правки", File.ReadAllText(undo.TrashPath!));
-        Assert.Empty(Directory.GetFiles(_lib.LibraryDir));
+        Assert.Empty(Directory.GetFiles(_lib.LibraryDir, "*", SearchOption.AllDirectories));
         Assert.Equal(0, Count("SELECT COUNT(*) FROM files"));
     }
 
@@ -156,7 +156,7 @@ public class ImportServiceTests : IDisposable
         Assert.Equal(OperationStatus.Failed, op.Status);
         Assert.False(string.IsNullOrEmpty(op.Note));
         Assert.Equal(0, Count("SELECT COUNT(*) FROM files"));
-        Assert.Empty(Directory.GetFiles(_lib.LibraryDir));
+        Assert.Empty(Directory.GetFiles(_lib.LibraryDir, "*", SearchOption.AllDirectories));
     }
 
     [Fact]

@@ -3,11 +3,12 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Serilog;
 using Vortex.App.Services;
+using Vortex.App.ViewModels;
 using Vortex.App.Views;
+using Vortex.Core.Import;
 using Vortex.Core.Library;
 using Vortex.Core.Settings;
 using Vortex.Data;
-using Vortex.Core.Import;
 
 namespace Vortex.App;
 
@@ -30,8 +31,8 @@ public partial class App : Application
                 if (paths.Exists)
                 {
                     Log.Information("Библиотека: {Root}", paths.Root);
-                    InitDatabase(paths);
-                    desktop.MainWindow = new MainWindow(paths.Root);
+                    var db = InitDatabase(paths);
+                    desktop.MainWindow = CreateMainWindow(paths, db, store, settings);
                     base.OnFrameworkInitializationCompleted();
                     return;
                 }
@@ -46,12 +47,12 @@ public partial class App : Application
             {
                 var paths = new LibraryPaths(root);
                 paths.EnsureCreated();
-                InitDatabase(paths);
+                var db = InitDatabase(paths);
                 settings.LibraryRoot = paths.Root;
                 store.Save(settings);
                 Log.Information("Библиотека создана: {Root}", paths.Root);
 
-                var main = new MainWindow(paths.Root);
+                var main = CreateMainWindow(paths, db, store, settings);
                 desktop.MainWindow = main;
                 main.Show();
                 setup.Close();
@@ -62,7 +63,7 @@ public partial class App : Application
         base.OnFrameworkInitializationCompleted();
     }
 
-    private static void InitDatabase(LibraryPaths paths)
+    private static VortexDatabase InitDatabase(LibraryPaths paths)
     {
         var db = new VortexDatabase(paths.DatabasePath);
         var version = db.Initialize();
@@ -71,5 +72,16 @@ public partial class App : Application
         var interrupted = new ImportService(db, paths).RecoverInterrupted();
         if (interrupted > 0)
             Log.Warning("Прерванных операций после прошлого запуска: {Count}", interrupted);
+
+        return db;
+    }
+
+    private static MainWindow CreateMainWindow(
+        LibraryPaths paths, VortexDatabase db, JsonSettingsStore store, AppSettings settings)
+    {
+        var service = new ImportService(db, paths);
+        var batch = new BatchImporter(service, paths);
+        var viewModel = new MainViewModel(paths.Root, service, batch, store, settings);
+        return new MainWindow(viewModel);
     }
 }

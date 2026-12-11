@@ -1,9 +1,31 @@
 ﻿<Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Vortex.App.ViewModels"
         x:Class="Vortex.App.Views.MainWindow"
+        x:DataType="vm:MainViewModel"
+        DragDrop.AllowDrop="True"
         Title="Vortex" Width="1000" Height="650">
-    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8">
+
+    <!-- Временная минимальная разметка: только чтобы проверить импорт. Оформление добавим позже. -->
+    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" MinWidth="460" MaxWidth="700">
         <TextBlock Text="Vortex" FontSize="32" HorizontalAlignment="Center" />
-        <TextBlock x:Name="RootText" HorizontalAlignment="Center" Opacity="0.7" />
+        <TextBlock Text="{Binding LibraryText}" HorizontalAlignment="Center" Opacity="0.7" />
+
+        <TextBlock Text="{Binding StatusText}" HorizontalAlignment="Center" TextWrapping="Wrap" Margin="0,16,0,0" />
+        <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressValue}" IsVisible="{Binding IsImporting}" />
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8">
+            <Button Content="Отмена" Command="{Binding CancelCommand}" IsVisible="{Binding IsImporting}" />
+            <Button Content="Отменить импорт" Command="{Binding UndoLastCommand}" IsVisible="{Binding CanUndo}" />
+        </StackPanel>
+
+        <TextBlock Text="{Binding DetailsText}" Opacity="0.7" TextWrapping="Wrap" />
+
+        <CheckBox Content="Удалять оригиналы после импорта"
+                  IsChecked="{Binding DeleteOriginals}"
+                  IsEnabled="{Binding !IsImporting}"
+                  Margin="0,16,0,0" />
+        <TextBlock Text="Оригинал удаляется только после проверки копии. «Отменить импорт» возвращает оригиналы на место."
+                   Opacity="0.6" FontSize="12" TextWrapping="Wrap" />
     </StackPanel>
 </Window>

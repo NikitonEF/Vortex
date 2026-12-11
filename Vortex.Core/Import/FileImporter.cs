@@ -35,12 +35,16 @@ public sealed class FileImporter
     /// Копирует файл в Library, проверяет копию по SHA-256 и только потом кладёт её на место.
     /// Оригинал не изменяется и не удаляется. progress: сколько байт уже скопировано
     /// (проверка после копирования прогресс не сообщает).
+    /// subfolder: необязательная подпапка внутри Library (например «Изображения\2026-12»).
+    /// Создаётся только после успешной проверки копии.
     /// </summary>
     public async Task<ImportedFile> CopyVerifiedAsync(
         string sourcePath, LibraryPaths library,
-        IProgress<long>? progress = null, CancellationToken ct = default)
+        IProgress<long>? progress = null, CancellationToken ct = default,
+        string? subfolder = null)
     {
         var source = Path.GetFullPath(sourcePath);
+        var targetDir = ResolveTargetDir(library, subfolder);
 
         if (IsInside(source, library.Root))
             throw new ArgumentException("Файл уже находится внутри библиотеки Vortex.", nameof(sourcePath));
@@ -54,7 +58,8 @@ public sealed class FileImporter
 
         try
         {
-            var finalPath = UniquePath(library.LibraryDir, Path.GetFileName(source));
+            Directory.CreateDirectory(targetDir);
+            var finalPath = UniquePath(targetDir, Path.GetFileName(source));
             File.Move(tmpPath, finalPath);
 
             return new ImportedFile(
@@ -148,6 +153,9 @@ public sealed class FileImporter
             if (!string.Equals(copyHash, sourceHash, StringComparison.Ordinal))
                 throw new CopyVerificationException(source, sourceHash, copyHash);
 
+            // Сохраняем дату изменения оригинала: по ней считается год в теге и сортируются файлы
+            File.SetLastWriteTimeUtc(tmpPath, writtenBefore);
+
             return new CopyInfo(sourceHash, sizeBefore);
         }
         catch
@@ -155,6 +163,22 @@ public sealed class FileImporter
             TryDelete(tmpPath);
             throw;
         }
+    }
+
+    /// <summary>Папка назначения внутри Library. Подпапка не может быть абсолютной и не может выходить за пределы Library.</summary>
+    private static string ResolveTargetDir(LibraryPaths library, string? subfolder)
+    {
+        if (string.IsNullOrWhiteSpace(subfolder)) return library.LibraryDir;
+
+        if (Path.IsPathRooted(subfolder))
+            throw new ArgumentException("Подпапка должна быть относительной.", nameof(subfolder));
+
+        var libraryDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(library.LibraryDir));
+        var target = Path.GetFullPath(Path.Combine(libraryDir, subfolder));
+        if (!target.StartsWith(libraryDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Подпапка выходит за пределы библиотеки.", nameof(subfolder));
+
+        return target;
     }
 
     private static bool IsInside(string path, string root)

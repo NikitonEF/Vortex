@@ -1,6 +1,7 @@
 ﻿using Microsoft.Data.Sqlite;
 using Vortex.Core.Import;
 using Vortex.Data;
+using Vortex.Core.Tags;
 
 namespace Vortex.Core.Journal;
 
@@ -59,7 +60,7 @@ public sealed class OperationJournal
     /// Одной транзакцией: создаёт запись в files и помечает операцию завершённой.
     /// Либо произошло и то и другое, либо ничего. Возвращает id записи файла.
     /// </summary>
-    public long CompleteImport(long operationId, ImportedFile file)
+    public long CompleteImport(long operationId, ImportedFile file, IReadOnlyList<string>? systemTags = null)
     {
         using var conn = _db.OpenConnection();
         using var tx = conn.BeginTransaction();
@@ -71,6 +72,15 @@ public sealed class OperationJournal
             ("$n", Path.GetFileName(file.FullPath)), ("$r", file.RelativePath),
             ("$sz", file.SizeBytes), ("$h", file.Sha256), ("$t", now));
         var fileId = LastInsertId(conn);
+
+        if (systemTags is not null)
+        {
+            foreach (var tag in systemTags)
+            {
+                var tagId = TagStore.EnsureTag(conn, tx, tag, "system");
+                TagStore.Attach(conn, tx, fileId, tagId, "system");
+            }
+        }
 
         var changed = Run(conn, tx,
             "UPDATE operations SET status = 'completed', finished_at = $t, file_id = $f, " +

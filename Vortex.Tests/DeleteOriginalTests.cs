@@ -111,7 +111,7 @@ public class DeleteOriginalTests : IDisposable
         Assert.True(File.Exists(src));
         Assert.Equal(bytes, File.ReadAllBytes(src));
         Assert.Equal(0, Count("SELECT COUNT(*) FROM operations WHERE kind = 'delete_original'"));
-        Assert.Empty(Directory.GetFiles(_lib.LibraryDir));
+        Assert.Empty(Directory.GetFiles(_lib.LibraryDir, "*", SearchOption.AllDirectories));
     }
 
     [Fact]
@@ -184,7 +184,7 @@ public class DeleteOriginalTests : IDisposable
         Assert.Equal(UndoOutcome.Deleted, undo.Outcome);
         Assert.Equal(src, undo.RestoredOriginalPath);
         Assert.Equal(bytes, File.ReadAllBytes(src));
-        Assert.Empty(Directory.GetFiles(_lib.LibraryDir));
+        Assert.Empty(Directory.GetFiles(_lib.LibraryDir, "*", SearchOption.AllDirectories));
         Assert.Equal(0, Count("SELECT COUNT(*) FROM files"));
         Assert.Equal(OperationStatus.Undone, _service.Journal.Get(r.OperationId)!.Status);
         Assert.Equal(OperationStatus.Undone, DeleteOp(r.OperationId).Status);
@@ -233,7 +233,7 @@ public class DeleteOriginalTests : IDisposable
         Assert.NotEqual(src, undo.RestoredOriginalPath);
         Assert.Equal(originalBytes, File.ReadAllBytes(undo.RestoredOriginalPath!));
         Assert.Equal(newcomer, File.ReadAllBytes(src)); // чужой файл не тронут
-        Assert.Empty(Directory.GetFiles(_lib.LibraryDir));
+        Assert.Empty(Directory.GetFiles(_lib.LibraryDir, "*", SearchOption.AllDirectories));
     }
 
     [Fact]
@@ -248,7 +248,7 @@ public class DeleteOriginalTests : IDisposable
 
         Assert.Equal(src, undo.RestoredOriginalPath);
         Assert.Single(Directory.GetFiles(_srcDir));
-        Assert.Empty(Directory.GetFiles(_lib.LibraryDir));
+        Assert.Empty(Directory.GetFiles(_lib.LibraryDir, "*", SearchOption.AllDirectories));
     }
 
     [Fact]
@@ -278,7 +278,7 @@ public class DeleteOriginalTests : IDisposable
         Assert.Equal(2, results.Count);
         Assert.True(File.Exists(a));
         Assert.True(File.Exists(b));
-        Assert.Empty(Directory.GetFiles(_lib.LibraryDir));
+        Assert.Empty(Directory.GetFiles(_lib.LibraryDir, "*", SearchOption.AllDirectories));
     }
 
     // ---------- восстановление после сбоя ----------

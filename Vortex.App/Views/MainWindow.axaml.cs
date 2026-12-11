@@ -1,4 +1,8 @@
-﻿using Avalonia.Controls;
+﻿using System.Linq;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Platform.Storage;
+using Vortex.App.ViewModels;
 
 namespace Vortex.App.Views;
 
@@ -7,10 +11,40 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+
+        AddHandler(DragDrop.DragOverEvent, OnDragOver);
+        AddHandler(DragDrop.DropEvent, OnDrop);
     }
 
-    public MainWindow(string libraryRoot) : this()
+    public MainWindow(MainViewModel viewModel) : this()
     {
-        RootText.Text = $"Библиотека: {libraryRoot}";
+        DataContext = viewModel;
+    }
+
+    private void OnDragOver(object? sender, DragEventArgs e)
+    {
+        var canDrop = DataContext is MainViewModel { IsImporting: false }
+                      && e.DataTransfer.TryGetFiles() is not null;
+
+        e.DragEffects = canDrop ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private async void OnDrop(object? sender, DragEventArgs e)
+    {
+        e.Handled = true;
+        if (DataContext is not MainViewModel vm) return;
+
+        // Пути нужно достать сразу, пока событие не закончилось: после await данные перетаскивания недоступны
+        var items = e.DataTransfer.TryGetFiles();
+        if (items is null) return;
+
+        var paths = items
+            .Select(item => item.TryGetLocalPath())
+            .OfType<string>()
+            .ToList();
+
+        if (paths.Count > 0)
+            await vm.ImportAsync(paths);
     }
 }

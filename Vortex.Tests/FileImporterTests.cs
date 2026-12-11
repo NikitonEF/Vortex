@@ -110,7 +110,7 @@ public class FileImporterTests : IDisposable
             () => importer.CopyVerifiedAsync(src, _lib));
 
         Assert.NotEqual(ex.SourceHash, ex.CopyHash);
-        Assert.Empty(Directory.GetFiles(_lib.LibraryDir));                       // в библиотеку ничего не попало
+        Assert.Empty(Directory.GetFiles(_lib.LibraryDir, "*", SearchOption.AllDirectories));                       // в библиотеку ничего не попало
         Assert.Empty(Directory.GetFiles(Path.Combine(_lib.ServiceDir, "tmp")));  // временный файл удалён
         Assert.True(File.Exists(src));                                           // оригинал цел
     }
@@ -125,7 +125,7 @@ public class FileImporterTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => new FileImporter().CopyVerifiedAsync(src, _lib, progress, cts.Token));
 
-        Assert.Empty(Directory.GetFiles(_lib.LibraryDir));
+        Assert.Empty(Directory.GetFiles(_lib.LibraryDir, "*", SearchOption.AllDirectories));
         Assert.Empty(Directory.GetFiles(Path.Combine(_lib.ServiceDir, "tmp")));
     }
 
@@ -170,7 +170,7 @@ public class FileImporterTests : IDisposable
         await Assert.ThrowsAsync<CopyVerificationException>(
             () => corrupting.CopyVerifiedAsync(src, _lib));
 
-        Assert.Empty(Directory.GetFiles(_lib.LibraryDir));
+        Assert.Empty(Directory.GetFiles(_lib.LibraryDir, "*", SearchOption.AllDirectories));
         Assert.Empty(Directory.GetFiles(Path.Combine(_lib.ServiceDir, "tmp")));
     }
 
