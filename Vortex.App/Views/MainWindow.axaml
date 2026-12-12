@@ -6,26 +6,66 @@
         DragDrop.AllowDrop="True"
         Title="Vortex" Width="1000" Height="650">
 
-    <!-- Временная минимальная разметка: только чтобы проверить импорт. Оформление добавим позже. -->
-    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" MinWidth="460" MaxWidth="700">
-        <TextBlock Text="Vortex" FontSize="32" HorizontalAlignment="Center" />
-        <TextBlock Text="{Binding LibraryText}" HorizontalAlignment="Center" Opacity="0.7" />
+    <!-- Временная минимальная разметка: только чтобы проверить работу. Оформление добавим позже. -->
+    <Grid RowDefinitions="Auto,*,Auto" Margin="12">
 
-        <TextBlock Text="{Binding StatusText}" HorizontalAlignment="Center" TextWrapping="Wrap" Margin="0,16,0,0" />
-        <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressValue}" IsVisible="{Binding IsImporting}" />
+        <!-- Импорт: статус, прогресс, кнопки -->
+        <StackPanel Grid.Row="0" Spacing="6">
+            <TextBlock Text="Vortex" FontSize="28" />
+            <TextBlock Text="{Binding LibraryText}" Opacity="0.7" />
+            <TextBlock Text="{Binding StatusText}" TextWrapping="Wrap" Margin="0,8,0,0" />
+            <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressValue}" IsVisible="{Binding IsImporting}" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Content="Отмена" Command="{Binding CancelCommand}" IsVisible="{Binding IsImporting}" />
+                <Button Content="Отменить импорт" Command="{Binding UndoLastCommand}" IsVisible="{Binding CanUndo}" />
+            </StackPanel>
+            <TextBlock Text="{Binding DetailsText}" Opacity="0.7" TextWrapping="Wrap" />
 
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8">
-            <Button Content="Отмена" Command="{Binding CancelCommand}" IsVisible="{Binding IsImporting}" />
-            <Button Content="Отменить импорт" Command="{Binding UndoLastCommand}" IsVisible="{Binding CanUndo}" />
+            <!-- Найдены дубликаты: нужно решение -->
+            <StackPanel IsVisible="{Binding HasPendingDuplicates}" Spacing="6">
+                <TextBlock Text="{Binding DuplicatePromptText}" TextWrapping="Wrap" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button Content="Пропустить дубликаты" Command="{Binding SkipDuplicatesCommand}" />
+                    <Button Content="Импортировать всё равно" Command="{Binding ImportDuplicatesCommand}" />
+                    <Button Content="Отмена" Command="{Binding CancelDuplicatesCommand}" />
+                </StackPanel>
+            </StackPanel>
         </StackPanel>
 
-        <TextBlock Text="{Binding DetailsText}" Opacity="0.7" TextWrapping="Wrap" />
+        <!-- Теги слева, файлы справа -->
+        <Grid Grid.Row="1" ColumnDefinitions="260,12,*" Margin="0,12,0,12">
+            <ListBox Grid.Column="0"
+                     ItemsSource="{Binding Tags}"
+                     SelectedItem="{Binding SelectedTag}">
+                <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:TagListItem">
+                        <TextBlock Text="{Binding Title}" />
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
 
-        <CheckBox Content="Удалять оригиналы после импорта"
-                  IsChecked="{Binding DeleteOriginals}"
-                  IsEnabled="{Binding !IsImporting}"
-                  Margin="0,16,0,0" />
-        <TextBlock Text="Оригинал удаляется только после проверки копии. «Отменить импорт» возвращает оригиналы на место."
-                   Opacity="0.6" FontSize="12" TextWrapping="Wrap" />
-    </StackPanel>
+            <Grid Grid.Column="2" RowDefinitions="Auto,*">
+                <TextBlock Grid.Row="0" Text="{Binding FilesCountText}" Opacity="0.7" Margin="0,0,0,4" />
+                <ListBox Grid.Row="1" ItemsSource="{Binding Files}">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:FileListItem">
+                            <StackPanel>
+                                <TextBlock Text="{Binding Name}" />
+                                <TextBlock Text="{Binding Details}" Opacity="0.6" FontSize="12" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Grid>
+        </Grid>
+
+        <!-- Настройка удаления оригиналов -->
+        <StackPanel Grid.Row="2" Spacing="4">
+            <CheckBox Content="Удалять оригиналы после импорта"
+                      IsChecked="{Binding DeleteOriginals}"
+                      IsEnabled="{Binding !IsImporting}" />
+            <TextBlock Text="Оригинал удаляется только после проверки копии. «Отменить импорт» возвращает оригиналы на место."
+                       Opacity="0.6" FontSize="12" TextWrapping="Wrap" />
+        </StackPanel>
+    </Grid>
 </Window>

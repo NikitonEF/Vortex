@@ -5,8 +5,16 @@ namespace Vortex.Core.Import;
 public enum BatchItemStatus
 {
     Imported,
-    Skipped,   // не ошибка: например, файл уже лежит внутри библиотеки
-    Failed
+    Skipped,    // не ошибка: например, файл уже лежит внутри библиотеки
+    Failed,
+    Duplicate   // такой файл уже есть в библиотеке, пропущен
+}
+
+/// <summary>Что делать с файлами, которые уже есть в библиотеке.</summary>
+public enum DuplicateHandling
+{
+    ImportAnyway,
+    Skip
 }
 
 public sealed record BatchItemResult(
@@ -24,20 +32,32 @@ public sealed record BatchProgress(
         => Total == 0 ? 0 : Math.Min(1.0, (Done + CurrentFileFraction) / Total);
 }
 
+/// <summary>Результат подготовки: что будет импортировано и какие файлы уже есть в библиотеке.</summary>
+public sealed record BatchPlan(
+    IReadOnlyList<string> Files,
+    IReadOnlyList<string> Missing,
+    IReadOnlyDictionary<string, DuplicateOf> Duplicates,
+    bool WasCancelled)
+{
+    public int TotalCount => Files.Count + Missing.Count;
+}
+
 public sealed record BatchResult(string BatchId, IReadOnlyList<BatchItemResult> Items, int Total, bool WasCancelled)
 {
     public int ImportedCount => Items.Count(i => i.Status == BatchItemStatus.Imported);
     public int SkippedCount => Items.Count(i => i.Status == BatchItemStatus.Skipped);
+    public int DuplicateCount => Items.Count(i => i.Status == BatchItemStatus.Duplicate);
     public int FailedCount => Items.Count(i => i.Status == BatchItemStatus.Failed);
     public int OriginalsDeletedCount => Items.Count(i => i.OriginalDeleted);
 
-    /// <summary>Итог одной строкой: «Импортировано: 98, пропущено: 1, с ошибкой: 1».</summary>
+    /// <summary>Итог одной строкой: «Импортировано: 98, дубликатов пропущено: 1, с ошибкой: 1».</summary>
     public string Summary()
     {
         if (Total == 0) return WasCancelled ? "Импорт отменён" : "Нет файлов для импорта";
 
         var parts = new List<string> { $"Импортировано: {ImportedCount}" };
         if (SkippedCount > 0) parts.Add($"пропущено: {SkippedCount}");
+        if (DuplicateCount > 0) parts.Add($"дубликатов пропущено: {DuplicateCount}");
         if (FailedCount > 0) parts.Add($"с ошибкой: {FailedCount}");
         if (OriginalsDeletedCount > 0) parts.Add($"оригиналов удалено: {OriginalsDeletedCount}");
 
@@ -45,11 +65,11 @@ public sealed record BatchResult(string BatchId, IReadOnlyList<BatchItemResult> 
         return WasCancelled ? $"{text} (отменено, обработано {Items.Count} из {Total})" : text;
     }
 
-    /// <summary>Строки с подробностями: ошибки, пропуски и заметки (например, почему оригинал не удалён).</summary>
+    /// <summary>Строки с подробностями: ошибки, пропуски и заметки. Дубликаты не перечисляются (их число в итоге).</summary>
     public IReadOnlyList<string> DetailLines(int max = 5)
     {
         var lines = Items
-            .Where(i => i.Message is not null)
+            .Where(i => i.Message is not null && i.Status != BatchItemStatus.Duplicate)
             .Select(i => $"{Path.GetFileName(i.SourcePath)}: {i.Message}")
             .ToList();
 
@@ -67,16 +87,19 @@ public sealed record BatchResult(string BatchId, IReadOnlyList<BatchItemResult> 
 /// с общим batch_id. Ошибка одного файла не останавливает остальные. Отмена не бросает исключение:
 /// возвращается результат с WasCancelled, уже импортированное остаётся и откатывается ImportService.UndoBatchAsync.
 /// Вызывать из фонового потока (Task.Run): метод делает синхронную работу с базой и хешированием.
+/// Двухшаговый режим: AnalyzeAsync находит дубликаты, пользователь решает, ImportAsync(plan, ...) выполняет.
 /// </summary>
 public sealed class BatchImporter
 {
     private readonly ImportService _service;
     private readonly LibraryPaths _library;
+    private readonly DuplicateFinder? _duplicates;
 
-    public BatchImporter(ImportService service, LibraryPaths library)
+    public BatchImporter(ImportService service, LibraryPaths library, DuplicateFinder? duplicates = null)
     {
         _service = service;
         _library = library;
+        _duplicates = duplicates;
     }
 
     /// <summary>
@@ -123,12 +146,14 @@ public sealed class BatchImporter
         return (files, missing);
     }
 
-    public async Task<BatchResult> ImportAsync(
-        IEnumerable<string> paths, bool deleteOriginal = false,
-        IProgress<BatchProgress>? progress = null, CancellationToken ct = default)
+    /// <summary>
+    /// Шаг 1: раскрывает список и находит файлы, которые уже есть в библиотеке (по хешу).
+    /// Прогресс: «обработано Done из Total» по файлам.
+    /// </summary>
+    public async Task<BatchPlan> AnalyzeAsync(
+        IEnumerable<string> paths, IProgress<BatchProgress>? progress = null, CancellationToken ct = default)
     {
-        var batchId = Guid.NewGuid().ToString("N");
-        var items = new List<BatchItemResult>();
+        var duplicates = new Dictionary<string, DuplicateOf>(StringComparer.OrdinalIgnoreCase);
 
         IReadOnlyList<string> files;
         IReadOnlyList<string> missing;
@@ -138,8 +163,73 @@ public sealed class BatchImporter
         }
         catch (OperationCanceledException)
         {
-            return new BatchResult(batchId, items, 0, WasCancelled: true);
+            return new BatchPlan(Array.Empty<string>(), Array.Empty<string>(), duplicates, WasCancelled: true);
         }
+
+        if (_duplicates is null)
+            return new BatchPlan(files, missing, duplicates, WasCancelled: false);
+
+        for (var i = 0; i < files.Count; i++)
+        {
+            if (ct.IsCancellationRequested)
+                return new BatchPlan(files, missing, duplicates, WasCancelled: true);
+
+            var file = files[i];
+            progress?.Report(new BatchProgress(i, files.Count, Path.GetFileName(file), 0, 0, 0, 0));
+
+            if (IsInsideLibrary(file)) continue;
+
+            try
+            {
+                var duplicate = await _duplicates.FindAsync(file, ct);
+                if (duplicate is not null) duplicates[file] = duplicate;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return new BatchPlan(files, missing, duplicates, WasCancelled: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Файл не прочитать (занят, нет доступа): не дубликат; при импорте об этом сообщит обычная ошибка
+            }
+        }
+
+        return new BatchPlan(files, missing, duplicates, WasCancelled: false);
+    }
+
+    /// <summary>Импорт без проверки дубликатов.</summary>
+    public Task<BatchResult> ImportAsync(
+        IEnumerable<string> paths, bool deleteOriginal = false,
+        IProgress<BatchProgress>? progress = null, CancellationToken ct = default)
+    {
+        IReadOnlyList<string> files;
+        IReadOnlyList<string> missing;
+        try
+        {
+            (files, missing) = Expand(paths, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return Task.FromResult(new BatchResult(Guid.NewGuid().ToString("N"), new List<BatchItemResult>(), 0, WasCancelled: true));
+        }
+
+        return RunAsync(files, missing, knownDuplicates: null, skipDuplicates: false, deleteOriginal, progress, ct);
+    }
+
+    /// <summary>Шаг 2: импорт по результатам AnalyzeAsync с выбранной политикой для дубликатов.</summary>
+    public Task<BatchResult> ImportAsync(
+        BatchPlan plan, DuplicateHandling duplicates, bool deleteOriginal = false,
+        IProgress<BatchProgress>? progress = null, CancellationToken ct = default)
+        => RunAsync(plan.Files, plan.Missing, plan.Duplicates,
+            skipDuplicates: duplicates == DuplicateHandling.Skip, deleteOriginal, progress, ct);
+
+    private async Task<BatchResult> RunAsync(
+        IReadOnlyList<string> files, IReadOnlyList<string> missing,
+        IReadOnlyDictionary<string, DuplicateOf>? knownDuplicates, bool skipDuplicates,
+        bool deleteOriginal, IProgress<BatchProgress>? progress, CancellationToken ct)
+    {
+        var batchId = Guid.NewGuid().ToString("N");
+        var items = new List<BatchItemResult>();
 
         foreach (var path in missing)
             items.Add(new BatchItemResult(path, BatchItemStatus.Failed, "Файл или папка не найдены"));
@@ -148,6 +238,9 @@ public sealed class BatchImporter
         var done = missing.Count;
         int imported = 0, skipped = 0, failed = missing.Count;
         var cancelled = false;
+
+        // Для поиска дубликатов внутри самого пакета: размер -> (хеш, имя) уже импортированных файлов
+        var importedBySize = new Dictionary<long, List<(string Hash, string Name)>>();
 
         progress?.Report(new BatchProgress(done, total, "", 0, imported, skipped, failed));
 
@@ -166,6 +259,42 @@ public sealed class BatchImporter
                 continue;
             }
 
+            if (skipDuplicates)
+            {
+                string? duplicateName = null;
+
+                if (knownDuplicates is not null && knownDuplicates.TryGetValue(file, out var known))
+                {
+                    duplicateName = known.Name;
+                }
+                else
+                {
+                    try
+                    {
+                        duplicateName = await FindDuplicateInBatchAsync(file, importedBySize, ct);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        cancelled = true;
+                        break;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        // Не прочитать: пусть импорт сам сообщит ошибку
+                    }
+                }
+
+                if (duplicateName is not null)
+                {
+                    items.Add(new BatchItemResult(file, BatchItemStatus.Duplicate,
+                        $"Дубликат: уже есть в библиотеке как «{duplicateName}»"));
+                    skipped++;
+                    done++;
+                    progress?.Report(new BatchProgress(done, total, name, 0, imported, skipped, failed));
+                    continue;
+                }
+            }
+
             var size = SafeLength(file);
             var fileProgress = progress is null
                 ? null
@@ -178,6 +307,13 @@ public sealed class BatchImporter
                 var result = await _service.ImportAsync(file, batchId, deleteOriginal, fileProgress, ct);
                 items.Add(new BatchItemResult(file, BatchItemStatus.Imported, result.DeleteNote, result.OriginalDeleted));
                 imported++;
+
+                if (skipDuplicates && result.Imported.SizeBytes > 0)
+                {
+                    if (!importedBySize.TryGetValue(result.Imported.SizeBytes, out var list))
+                        importedBySize[result.Imported.SizeBytes] = list = new List<(string, string)>();
+                    list.Add((result.Imported.Sha256, Path.GetFileName(result.Imported.FullPath)));
+                }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -195,6 +331,22 @@ public sealed class BatchImporter
         }
 
         return new BatchResult(batchId, items, total, cancelled);
+    }
+
+    /// <summary>Имя уже импортированного в этом пакете файла с тем же содержимым или null. Хеш считается только при совпадении размера.</summary>
+    private static async Task<string?> FindDuplicateInBatchAsync(
+        string file, Dictionary<long, List<(string Hash, string Name)>> importedBySize, CancellationToken ct)
+    {
+        var size = SafeLength(file);
+        if (size == 0 || !importedBySize.TryGetValue(size, out var candidates)) return null;
+
+        var hash = await FileHasher.ComputeSha256Async(file, null, ct);
+        foreach (var candidate in candidates)
+        {
+            if (string.Equals(candidate.Hash, hash, StringComparison.Ordinal))
+                return candidate.Name;
+        }
+        return null;
     }
 
     private bool IsInsideLibrary(string path)

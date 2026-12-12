@@ -5,6 +5,7 @@ using Serilog;
 using Vortex.App.Services;
 using Vortex.App.ViewModels;
 using Vortex.App.Views;
+using Vortex.Core.Files;
 using Vortex.Core.Import;
 using Vortex.Core.Library;
 using Vortex.Core.Settings;
@@ -80,8 +81,9 @@ public partial class App : Application
         LibraryPaths paths, VortexDatabase db, JsonSettingsStore store, AppSettings settings)
     {
         var service = new ImportService(db, paths);
-        var batch = new BatchImporter(service, paths);
-        var viewModel = new MainViewModel(paths.Root, service, batch, store, settings);
+        var batch = new BatchImporter(service, paths, new DuplicateFinder(db, paths));
+        var repo = new FileRepository(db);
+        var viewModel = new MainViewModel(paths.Root, service, batch, repo, store, settings);
         return new MainWindow(viewModel);
     }
 }

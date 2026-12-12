@@ -19,11 +19,12 @@ public partial class MainWindow : Window
     public MainWindow(MainViewModel viewModel) : this()
     {
         DataContext = viewModel;
+        Opened += async (_, _) => await viewModel.RefreshAsync();
     }
 
     private void OnDragOver(object? sender, DragEventArgs e)
     {
-        var canDrop = DataContext is MainViewModel { IsImporting: false }
+        var canDrop = DataContext is MainViewModel { IsImporting: false, HasPendingDuplicates: false }
                       && e.DataTransfer.TryGetFiles() is not null;
 
         e.DragEffects = canDrop ? DragDropEffects.Copy : DragDropEffects.None;

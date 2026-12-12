@@ -91,5 +91,10 @@ public static class Migrations
             ALTER TABLE tags ADD COLUMN name_norm TEXT;
             CREATE UNIQUE INDEX ux_tags_name_norm ON tags(name_norm);
             """),
+
+        // Быстрый поиск файлов с тем же размером: первый фильтр при проверке дубликатов
+        new Migration(5, "files_size_index", """
+            CREATE INDEX ix_files_size ON files(size_bytes);
+            """),
     };
 }
