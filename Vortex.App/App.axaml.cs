@@ -8,6 +8,7 @@ using Vortex.App.Views;
 using Vortex.Core.Files;
 using Vortex.Core.Import;
 using Vortex.Core.Library;
+using Vortex.Core.Search;
 using Vortex.Core.Settings;
 using Vortex.Data;
 
@@ -83,7 +84,8 @@ public partial class App : Application
         var service = new ImportService(db, paths);
         var batch = new BatchImporter(service, paths, new DuplicateFinder(db, paths));
         var repo = new FileRepository(db);
-        var viewModel = new MainViewModel(paths.Root, service, batch, repo, store, settings);
+        var indexLoader = new TagIndexLoader(db);
+        var viewModel = new MainViewModel(paths.Root, service, batch, repo, indexLoader, store, settings);
         return new MainWindow(viewModel);
     }
 }

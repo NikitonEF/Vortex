@@ -9,4 +9,10 @@ public sealed class AppSettings
     /// По умолчанию выключено: оригинал остаётся на месте.
     /// </summary>
     public bool DeleteOriginalAfterImport { get; set; }
+
+    /// <summary>Заходить ли во вложенные папки перетащенной папки.</summary>
+    public bool ImportSubfolders { get; set; } = true;
+
+    /// <summary>Пропускать ли целиком папки, похожие на программы, игры и проекты.</summary>
+    public bool SkipProgramFolders { get; set; } = true;
 }

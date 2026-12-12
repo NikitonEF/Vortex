@@ -34,15 +34,20 @@
 
         <!-- Теги слева, файлы справа -->
         <Grid Grid.Row="1" ColumnDefinitions="260,12,*" Margin="0,12,0,12">
-            <ListBox Grid.Column="0"
-                     ItemsSource="{Binding Tags}"
-                     SelectedItem="{Binding SelectedTag}">
-                <ListBox.ItemTemplate>
-                    <DataTemplate x:DataType="vm:TagListItem">
-                        <TextBlock Text="{Binding Title}" />
-                    </DataTemplate>
-                </ListBox.ItemTemplate>
-            </ListBox>
+            <Grid Grid.Column="0" RowDefinitions="Auto,Auto,Auto,*">
+                <TextBlock Grid.Row="0" Text="Поиск тега:" Opacity="0.7" Margin="0,0,0,4" />
+                <TextBox Grid.Row="1" Text="{Binding SearchText}" />
+                <TextBlock Grid.Row="2" Text="{Binding SearchInfoText}" Opacity="0.6" FontSize="12" Margin="0,4,0,4" />
+                <ListBox Grid.Row="3"
+                         ItemsSource="{Binding Tags}"
+                         SelectedItem="{Binding SelectedTag}">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:TagListItem">
+                            <TextBlock Text="{Binding Title}" />
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Grid>
 
             <Grid Grid.Column="2" RowDefinitions="Auto,*">
                 <TextBlock Grid.Row="0" Text="{Binding FilesCountText}" Opacity="0.7" Margin="0,0,0,4" />
@@ -61,6 +66,12 @@
 
         <!-- Настройка удаления оригиналов -->
         <StackPanel Grid.Row="2" Spacing="4">
+            <CheckBox Content="Заходить во вложенные папки"
+                      IsChecked="{Binding ImportSubfolders}"
+                      IsEnabled="{Binding !IsImporting}" />
+            <CheckBox Content="Пропускать папки программ и проектов"
+                      IsChecked="{Binding SkipProgramFolders}"
+                      IsEnabled="{Binding !IsImporting}" />
             <CheckBox Content="Удалять оригиналы после импорта"
                       IsChecked="{Binding DeleteOriginals}"
                       IsEnabled="{Binding !IsImporting}" />
