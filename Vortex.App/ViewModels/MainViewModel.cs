@@ -21,6 +21,7 @@ public partial class MainViewModel : ViewModelBase
     private readonly BatchImporter? _batch;
     private readonly FileRepository? _repo;
     private readonly TagIndexLoader? _indexLoader;
+    private readonly SearchLog? _searchLog;
     private readonly LibraryPaths? _libraryPaths;
     private readonly JsonSettingsStore? _store;
     private readonly AppSettings? _settings;
@@ -33,6 +34,9 @@ public partial class MainViewModel : ViewModelBase
     private bool _suppressTagChange;   // при программной смене выбора не перезагружать список
     private long? _selectedTagId;      // какой тег выбран на самом деле (сам список при поиске может его не содержать)
     private TagIndex? _tagIndex;       // деревья тегов в памяти
+    private TagSearchResult? _lastSearch;          // результат последнего поиска, введённого пользователем
+    private CancellationTokenSource? _logDelay;    // пауза перед записью поиска в журнал
+    private const int SearchLogDelayMs = 800;
     private IReadOnlyList<TagListItem> _allTagItems = Array.Empty<TagListItem>();
 
     [ObservableProperty] private string _libraryText = "";
@@ -72,12 +76,13 @@ public partial class MainViewModel : ViewModelBase
 
     public MainViewModel(
         string libraryRoot, ImportService service, BatchImporter batch, FileRepository repo,
-        TagIndexLoader indexLoader, JsonSettingsStore store, AppSettings settings)
+        TagIndexLoader indexLoader, SearchLog searchLog, JsonSettingsStore store, AppSettings settings)
     {
         _service = service;
         _batch = batch;
         _repo = repo;
         _indexLoader = indexLoader;
+        _searchLog = searchLog;
         _libraryPaths = new LibraryPaths(libraryRoot);
         _store = store;
         _settings = settings;
@@ -444,6 +449,45 @@ public partial class MainViewModel : ViewModelBase
         {
             _suppressTagChange = false;
         }
+
+        ScheduleSearchLog(value);
+    }
+
+    /// <summary>
+    /// Поиск выполняется на каждую букву, а в журнал попадает только запрос, на котором пользователь остановился:
+    /// иначе «изо» дало бы три записи («и», «из», «изо»). Обновление списков после импорта сюда не попадает.
+    /// </summary>
+    private void ScheduleSearchLog(string query)
+    {
+        _logDelay?.Cancel();
+        _logDelay?.Dispose();
+        _logDelay = null;
+
+        var result = _lastSearch;
+        var index = _tagIndex;
+        var log = _searchLog;
+        if (log is null || index is null || result is null || string.IsNullOrWhiteSpace(query)) return;
+
+        var cts = _logDelay = new CancellationTokenSource();
+        var token = cts.Token;
+        var text = query.Trim();
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(SearchLogDelayMs, token);
+                log.Record(SearchLogEntry.From(text, result, index));
+            }
+            catch (OperationCanceledException)
+            {
+                // пользователь продолжил печатать: этот запрос промежуточный
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "Не удалось записать поиск в журнал");
+            }
+        });
     }
 
     private IReadOnlyList<TagListItem> BuildVisibleTags()
@@ -452,10 +496,12 @@ public partial class MainViewModel : ViewModelBase
         if (_tagIndex is null || all.Count == 0 || string.IsNullOrWhiteSpace(SearchText))
         {
             SearchInfoText = "";
+            _lastSearch = null;
             return all;
         }
 
         var result = _tagIndex.Search(SearchText);
+        _lastSearch = result;
         SearchInfoText = $"Найдено тегов: {result.Hits.Count}  ({result.Method.ToUpperInvariant()}, {result.ElapsedMs:0.###} мс)";
 
         var visible = new List<TagListItem> { all[0] };   // «Все файлы» остаётся всегда

@@ -85,7 +85,8 @@ public partial class App : Application
         var batch = new BatchImporter(service, paths, new DuplicateFinder(db, paths));
         var repo = new FileRepository(db);
         var indexLoader = new TagIndexLoader(db);
-        var viewModel = new MainViewModel(paths.Root, service, batch, repo, indexLoader, store, settings);
+        var searchLog = new SearchLog(db);
+        var viewModel = new MainViewModel(paths.Root, service, batch, repo, indexLoader, searchLog, store, settings);
         return new MainWindow(viewModel);
     }
 }

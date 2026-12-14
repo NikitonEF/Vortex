@@ -34,6 +34,9 @@ public sealed class TagIndex
 
     public int TagCount => Cyrillic.Count + Latin.Count;
 
+    /// <summary>Высота более высокого из двух деревьев (для журнала поисков и сравнения BST с AVL).</summary>
+    public int MaxHeight => Math.Max(Cyrillic.Height(), Latin.Height());
+
     public static TagIndex Build(IEnumerable<TagEntry> entries, Func<ITagTree>? treeFactory = null, string method = "bst")
     {
         var index = new TagIndex(treeFactory, method);

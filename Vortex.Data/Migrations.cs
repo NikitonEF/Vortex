@@ -96,5 +96,14 @@ public static class Migrations
         new Migration(5, "files_size_index", """
             CREATE INDEX ix_files_size ON files(size_bytes);
             """),
+
+        // Журнал поисков для исследования: размер индекса, число просмотренных узлов и высота дерева.
+        // Время зависит от машины, а число шагов нет, поэтому именно оно годится для сравнения BST и AVL.
+        new Migration(6, "search_log_research", """
+            ALTER TABLE search_log ADD COLUMN index_size INTEGER;
+            ALTER TABLE search_log ADD COLUMN steps INTEGER;
+            ALTER TABLE search_log ADD COLUMN tree_height INTEGER;
+            CREATE INDEX ix_search_log_ts ON search_log(ts);
+            """),
     };
 }
