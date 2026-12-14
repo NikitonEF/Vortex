@@ -105,9 +105,33 @@ public static class ProgramFolderDetector
 
             // D. Много исполняемых файлов
             if (fileNames.Count(IsExe) >= 2) return Yes("программа (несколько .exe в папке)");
+
+            // F. Несколько библиотек рядом (типично для портативных программ: Ryujinx и подобные)
+            if (fileNames.Count(n => n.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) >= 3)
+                return Yes("программа (несколько библиотек .dll в папке)");
         }
 
         return FolderVerdict.No;
+    }
+
+    private static readonly string[] ProgramExtensions =
+        { ".exe", ".dll", ".ocx", ".sys", ".so", ".dylib", ".pak", ".pck" };
+
+    /// <summary>
+    /// Слабое подозрение: в папке есть программные файлы (.exe, .dll …), но уверенности, что это программа, нет.
+    /// Возвращает описание для предупреждения или null.
+    /// </summary>
+    public static string? Suspicion(IReadOnlyCollection<string> fileNames)
+    {
+        var groups = fileNames
+            .Select(n => Path.GetExtension(n).ToLowerInvariant())
+            .Where(e => ProgramExtensions.Contains(e))
+            .GroupBy(e => e)
+            .OrderByDescending(g => g.Count())
+            .Select(g => $"{g.Count()} × {g.Key}")
+            .ToList();
+
+        return groups.Count == 0 ? null : "найдены программные файлы: " + string.Join(", ", groups);
     }
 
     private static FolderVerdict Yes(string reason) => new(true, reason);

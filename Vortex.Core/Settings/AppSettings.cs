@@ -15,4 +15,10 @@ public sealed class AppSettings
 
     /// <summary>Пропускать ли целиком папки, похожие на программы, игры и проекты.</summary>
     public bool SkipProgramFolders { get; set; } = true;
+
+    /// <summary>
+    /// Спрашивать по каждой подозрительной папке и каждому дубликату отдельно (подробный список с галочками).
+    /// Выключено: один короткий вопрос на весь пакет.
+    /// </summary>
+    public bool AskEachTime { get; set; }
 }

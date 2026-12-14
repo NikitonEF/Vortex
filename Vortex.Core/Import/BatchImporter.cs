@@ -23,16 +23,37 @@ public sealed record ImportOptions(bool IncludeSubfolders = true, bool SkipProgr
 /// <summary>Папка, которую не раскладывали на файлы, и причина.</summary>
 public sealed record SkippedFolder(string FolderPath, string Reason);
 
+/// <summary>Что делать с подозрительными папками (в них есть .exe, .dll и подобное, но уверенности нет).</summary>
+public enum SuspiciousHandling
+{
+    ImportAnyway,
+    Skip
+}
+
+/// <summary>Подозрительная папка и все файлы, найденные внутри неё (включая вложенные).</summary>
+public sealed record SuspiciousFolder(string FolderPath, string Reason, IReadOnlyList<string> Files);
+
 public sealed record ExpandResult(
     IReadOnlyList<string> Files,
     IReadOnlyList<string> Missing,
-    IReadOnlyList<SkippedFolder> SkippedFolders);
+    IReadOnlyList<SkippedFolder> SkippedFolders)
+{
+    public IReadOnlyList<SuspiciousFolder> SuspiciousFolders { get; init; } = Array.Empty<SuspiciousFolder>();
+
+    /// <summary>Что осталось не тронутым и почему (вложенные папки, скрытые элементы).</summary>
+    public IReadOnlyList<string> Notes { get; init; } = Array.Empty<string>();
+}
 
 public static class SkippedFolderText
 {
     public static IReadOnlyList<string> Lines(IReadOnlyList<SkippedFolder> folders)
         => folders
             .Select(f => $"Папка «{Path.GetFileName(Path.TrimEndingDirectorySeparator(f.FolderPath))}» пропущена: {f.Reason}")
+            .ToList();
+
+    public static IReadOnlyList<string> SuspiciousLines(IReadOnlyList<SuspiciousFolder> folders)
+        => folders
+            .Select(f => $"«{Path.GetFileName(Path.TrimEndingDirectorySeparator(f.FolderPath))}»: {f.Reason}")
             .ToList();
 }
 
@@ -62,12 +83,68 @@ public sealed record BatchPlan(
 
     /// <summary>Папки, пропущенные как программы или проекты.</summary>
     public IReadOnlyList<SkippedFolder> SkippedFolders { get; init; } = Array.Empty<SkippedFolder>();
+
+    /// <summary>Подозрительные папки: ждут решения пользователя.</summary>
+    public IReadOnlyList<SuspiciousFolder> SuspiciousFolders { get; init; } = Array.Empty<SuspiciousFolder>();
+
+    public IReadOnlyList<string> Notes { get; init; } = Array.Empty<string>();
+
+    /// <summary>Одно решение для всех подозрительных папок: пропустить все или импортировать все.</summary>
+    public BatchPlan ResolveSuspicious(SuspiciousHandling handling)
+        => ResolveSuspicious(handling == SuspiciousHandling.Skip
+            ? SuspiciousFolders.Select(s => s.FolderPath).ToList()
+            : Array.Empty<string>());
+
+    /// <summary>
+    /// Решение по каждой папке: перечисленные пропускаются (их файлы исключаются из плана, а сами папки
+    /// попадают в список пропущенных), остальные импортируются. Предупреждение при этом снимается.
+    /// </summary>
+    public BatchPlan ResolveSuspicious(IReadOnlyCollection<string> foldersToSkip)
+    {
+        if (SuspiciousFolders.Count == 0) return this;
+
+        var skipSet = new HashSet<string>(foldersToSkip, StringComparer.OrdinalIgnoreCase);
+        var skipping = SuspiciousFolders.Where(s => skipSet.Contains(s.FolderPath)).ToList();
+
+        if (skipping.Count == 0)
+            return this with { SuspiciousFolders = Array.Empty<SuspiciousFolder>() };
+
+        var excluded = new HashSet<string>(skipping.SelectMany(s => s.Files), StringComparer.OrdinalIgnoreCase);
+        var files = Files.Where(f => !excluded.Contains(f)).ToList();
+        var duplicates = Duplicates
+            .Where(kv => !excluded.Contains(kv.Key))
+            .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+        var skipped = SkippedFolders
+            .Concat(skipping.Select(s => new SkippedFolder(s.FolderPath, s.Reason + " (пропущена по вашему решению)")))
+            .ToList();
+
+        return new BatchPlan(files, Missing, duplicates, WasCancelled)
+        {
+            SkippedFolders = skipped,
+            Notes = Notes
+        };
+    }
+
+    /// <summary>
+    /// Решение по каждому дубликату: перечисленные файлы будут пропущены, остальные импортируются
+    /// как обычные (для этого импорт по плану выполняется с политикой «пропускать»).
+    /// </summary>
+    public BatchPlan ResolveDuplicates(IReadOnlyCollection<string> filesToSkip)
+    {
+        var skipSet = new HashSet<string>(filesToSkip, StringComparer.OrdinalIgnoreCase);
+        var kept = Duplicates
+            .Where(kv => skipSet.Contains(kv.Key))
+            .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
+        return this with { Duplicates = kept };
+    }
 }
 
 public sealed record BatchResult(string BatchId, IReadOnlyList<BatchItemResult> Items, int Total, bool WasCancelled)
 {
     /// <summary>Папки, пропущенные как программы или проекты.</summary>
     public IReadOnlyList<SkippedFolder> SkippedFolders { get; init; } = Array.Empty<SkippedFolder>();
+
+    public IReadOnlyList<string> Notes { get; init; } = Array.Empty<string>();
 
     public int ImportedCount => Items.Count(i => i.Status == BatchItemStatus.Imported);
     public int SkippedCount => Items.Count(i => i.Status == BatchItemStatus.Skipped);
@@ -95,6 +172,7 @@ public sealed record BatchResult(string BatchId, IReadOnlyList<BatchItemResult> 
     public IReadOnlyList<string> DetailLines(int max = 5)
     {
         var lines = SkippedFolderText.Lines(SkippedFolders)
+            .Concat(Notes)
             .Concat(Items
                 .Where(i => i.Message is not null && i.Status != BatchItemStatus.Duplicate)
                 .Select(i => $"{Path.GetFileName(i.SourcePath)}: {i.Message}"))
@@ -155,7 +233,9 @@ public sealed class BatchImporter
         var files = new List<string>();
         var missing = new List<string>();
         var skipped = new List<SkippedFolder>();
+        var groups = new List<(string Folder, string Reason, List<string> Files)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int ignored = 0, notEntered = 0;
 
         // Видим и скрытые записи: служебная папка .git помечена скрытой, но по ней узнаётся проект
         var enumeration = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = 0 };
@@ -178,13 +258,14 @@ public sealed class BatchImporter
                 continue;
             }
 
-            var pending = new Stack<(string Dir, bool IsRoot)>();
-            pending.Push((path, true));
+            // Group: номер подозрительной папки, внутри которой мы сейчас находимся (-1: ни в какой)
+            var pending = new Stack<(string Dir, bool IsRoot, int Group)>();
+            pending.Push((path, true, -1));
 
             while (pending.Count > 0)
             {
                 ct.ThrowIfCancellationRequested();
-                var (dir, isRoot) = pending.Pop();
+                var (dir, isRoot, group) = pending.Pop();
 
                 var fileEntries = new List<FileInfo>();
                 var folderEntries = new List<DirectoryInfo>();
@@ -198,6 +279,7 @@ public sealed class BatchImporter
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
+                    skipped.Add(new SkippedFolder(dir, "нет доступа к папке"));
                     continue;
                 }
 
@@ -213,25 +295,64 @@ public sealed class BatchImporter
                         skipped.Add(new SkippedFolder(dir, verdict.Reason));
                         continue;
                     }
+
+                    // Слабое подозрение (только вложенные папки): пользователь решит, что с ними делать
+                    if (group < 0 && !isRoot)
+                    {
+                        var suspicion = ProgramFolderDetector.Suspicion(fileEntries.Select(f => f.Name).ToList());
+                        if (suspicion is not null)
+                        {
+                            groups.Add((dir, suspicion, new List<string>()));
+                            group = groups.Count - 1;
+                        }
+                    }
                 }
 
                 foreach (var file in fileEntries.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase))
                 {
-                    if ((file.Attributes & Ignored) == 0 && seen.Add(file.FullName))
+                    if ((file.Attributes & Ignored) != 0)
+                    {
+                        ignored++;
+                        continue;
+                    }
+
+                    if (seen.Add(file.FullName))
+                    {
                         files.Add(file.FullName);
+                        if (group >= 0) groups[group].Files.Add(file.FullName);
+                    }
                 }
 
-                if (!options.IncludeSubfolders) continue;
+                var enterable = new List<DirectoryInfo>();
+                foreach (var folder in folderEntries)
+                {
+                    if ((folder.Attributes & Ignored) != 0) ignored++;
+                    else enterable.Add(folder);
+                }
+
+                if (!options.IncludeSubfolders)
+                {
+                    notEntered += enterable.Count;
+                    continue;
+                }
 
                 // В обратном порядке, чтобы папки обрабатывались по алфавиту
-                foreach (var folder in folderEntries
-                             .Where(d => (d.Attributes & Ignored) == 0)
-                             .OrderByDescending(d => d.Name, StringComparer.OrdinalIgnoreCase))
-                    pending.Push((folder.FullName, false));
+                foreach (var folder in enterable.OrderByDescending(d => d.Name, StringComparer.OrdinalIgnoreCase))
+                    pending.Push((folder.FullName, false, group));
             }
         }
 
-        return new ExpandResult(files, missing, skipped);
+        var notes = new List<string>();
+        if (notEntered > 0)
+            notes.Add($"Вложенных папок не тронуто: {notEntered} (включите «Заходить во вложенные папки», чтобы импортировать и их)");
+        if (ignored > 0)
+            notes.Add($"Скрытых, системных элементов и ссылок пропущено: {ignored}");
+
+        return new ExpandResult(files, missing, skipped)
+        {
+            SuspiciousFolders = groups.Select(g => new SuspiciousFolder(g.Folder, g.Reason, g.Files)).ToList(),
+            Notes = notes
+        };
     }
 
     /// <summary>
@@ -247,6 +368,8 @@ public sealed class BatchImporter
         IReadOnlyList<string> files;
         IReadOnlyList<string> missing;
         IReadOnlyList<SkippedFolder> skipped;
+        IReadOnlyList<SuspiciousFolder> suspicious;
+        IReadOnlyList<string> notes;
         try
         {
             // options = null: как раньше, заходить во все папки и ничего не пропускать по признакам программ
@@ -254,6 +377,8 @@ public sealed class BatchImporter
             files = expanded.Files;
             missing = expanded.Missing;
             skipped = expanded.SkippedFolders;
+            suspicious = expanded.SuspiciousFolders;
+            notes = expanded.Notes;
         }
         catch (OperationCanceledException)
         {
@@ -261,12 +386,12 @@ public sealed class BatchImporter
         }
 
         if (_duplicates is null)
-            return new BatchPlan(files, missing, duplicates, WasCancelled: false) { SkippedFolders = skipped };
+            return new BatchPlan(files, missing, duplicates, WasCancelled: false) { SkippedFolders = skipped, SuspiciousFolders = suspicious, Notes = notes };
 
         for (var i = 0; i < files.Count; i++)
         {
             if (ct.IsCancellationRequested)
-                return new BatchPlan(files, missing, duplicates, WasCancelled: true) { SkippedFolders = skipped };
+                return new BatchPlan(files, missing, duplicates, WasCancelled: true) { SkippedFolders = skipped, SuspiciousFolders = suspicious, Notes = notes };
 
             var file = files[i];
             progress?.Report(new BatchProgress(i, files.Count, Path.GetFileName(file), 0, 0, 0, 0));
@@ -280,7 +405,7 @@ public sealed class BatchImporter
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                return new BatchPlan(files, missing, duplicates, WasCancelled: true) { SkippedFolders = skipped };
+                return new BatchPlan(files, missing, duplicates, WasCancelled: true) { SkippedFolders = skipped, SuspiciousFolders = suspicious, Notes = notes };
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -288,7 +413,7 @@ public sealed class BatchImporter
             }
         }
 
-        return new BatchPlan(files, missing, duplicates, WasCancelled: false) { SkippedFolders = skipped };
+        return new BatchPlan(files, missing, duplicates, WasCancelled: false) { SkippedFolders = skipped, SuspiciousFolders = suspicious, Notes = notes };
     }
 
     /// <summary>Импорт без проверки дубликатов.</summary>
@@ -315,13 +440,13 @@ public sealed class BatchImporter
         BatchPlan plan, DuplicateHandling duplicates, bool deleteOriginal = false,
         IProgress<BatchProgress>? progress = null, CancellationToken ct = default)
         => RunAsync(plan.Files, plan.Missing, plan.Duplicates,
-            skipDuplicates: duplicates == DuplicateHandling.Skip, deleteOriginal, progress, ct, plan.SkippedFolders);
+            skipDuplicates: duplicates == DuplicateHandling.Skip, deleteOriginal, progress, ct, plan.SkippedFolders, plan.Notes);
 
     private async Task<BatchResult> RunAsync(
         IReadOnlyList<string> files, IReadOnlyList<string> missing,
         IReadOnlyDictionary<string, DuplicateOf>? knownDuplicates, bool skipDuplicates,
         bool deleteOriginal, IProgress<BatchProgress>? progress, CancellationToken ct,
-        IReadOnlyList<SkippedFolder>? skippedFolders = null)
+        IReadOnlyList<SkippedFolder>? skippedFolders = null, IReadOnlyList<string>? notes = null)
     {
         var batchId = Guid.NewGuid().ToString("N");
         var items = new List<BatchItemResult>();
@@ -427,7 +552,8 @@ public sealed class BatchImporter
 
         return new BatchResult(batchId, items, total, cancelled)
         {
-            SkippedFolders = skippedFolders ?? Array.Empty<SkippedFolder>()
+            SkippedFolders = skippedFolders ?? Array.Empty<SkippedFolder>(),
+            Notes = notes ?? Array.Empty<string>()
         };
     }
 

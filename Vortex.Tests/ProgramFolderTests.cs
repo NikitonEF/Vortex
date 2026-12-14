@@ -56,6 +56,14 @@ public class ProgramFolderTests : IDisposable
         new("Warcraft 3",
             new[] { "data.bin", "setup.exe" },
             Array.Empty<string>()),
+
+        new("Ryujinx",
+            new[]
+            {
+                "alsoft.ini", "av_libglesv2.dll", "avcodec-60.dll", "avutil-58.dll", "glfw3.dll", "libHarfBuzzSharp.dll",
+                "libSkiaSharp.dll", "libsoundio.dll", "LICENSE.txt", "OpenAL32.dll", "Ryujinx.exe", "SDL3.dll", "THIRDPARTY.md"
+            },
+            new[] { "Logs" }),
     };
 
     public static IEnumerable<object[]> StructureNames => Structures.Select(s => new object[] { s.Name });
@@ -298,5 +306,198 @@ public class ProgramFolderTests : IDisposable
         Assert.True(File.Exists(Path.Combine(game, "Cities.exe")));                       // игра на месте
         Assert.Equal(2, Directory.GetFiles(lib.LibraryDir, "*", SearchOption.AllDirectories).Length);
         Assert.Empty(Directory.GetFiles(lib.LibraryDir, "Cities*", SearchOption.AllDirectories));
+    }
+
+    // ---------- подозрительные папки: предупреждение, а не молчаливый импорт ----------
+
+    [Fact]
+    public void FolderWithTwoDlls_IsSuspicious_NotSkipped()
+    {
+        var tools = Path.Combine(_drop, "Tools");
+        Touch(tools, "a.dll");
+        Touch(tools, "b.dll");
+        Touch(tools, "notes.txt");
+
+        var result = BatchImporter.ExpandWithReport(new[] { _drop }, Default);
+
+        Assert.Empty(result.SkippedFolders);
+        Assert.Equal(3, result.Files.Count);                       // файлы пока в плане: решает пользователь
+        var suspicious = Assert.Single(result.SuspiciousFolders);
+        Assert.Equal(tools, suspicious.FolderPath);
+        Assert.Contains("dll", suspicious.Reason);
+        Assert.Equal(3, suspicious.Files.Count);
+    }
+
+    [Fact]
+    public void FolderWithSingleExe_IsSuspicious()
+    {
+        var lab = Path.Combine(_drop, "Lab");
+        Touch(lab, "lab3.exe");
+        Touch(lab, "lab3.pdf");
+
+        var result = BatchImporter.ExpandWithReport(new[] { _drop }, Default);
+
+        Assert.Equal(lab, Assert.Single(result.SuspiciousFolders).FolderPath);
+    }
+
+    [Fact]
+    public void LooseProgramFilesInDroppedRoot_AreNotSuspicious()
+    {
+        Touch(_drop, "setup.exe");
+        Touch(_drop, "library.dll");
+        Touch(_drop, "photo.jpg");
+
+        var result = BatchImporter.ExpandWithReport(new[] { _drop }, Default);
+
+        Assert.Empty(result.SuspiciousFolders);
+        Assert.Equal(3, result.Files.Count);
+    }
+
+    [Fact]
+    public void SuspiciousGroup_CollectsNestedFiles_IncludingPhotosInSubfolders()
+    {
+        // Папка с одной библиотекой и вложенными папками, в одной из них фотографии
+        var tools = Path.Combine(_drop, "Tools");
+        var dll = Touch(tools, "a.dll");
+        var photo = Touch(Path.Combine(tools, "img"), "photo.jpg");
+        var nestedExe = Touch(Path.Combine(tools, "img", "x"), "b.exe");
+
+        var result = BatchImporter.ExpandWithReport(new[] { _drop }, Default);
+
+        var group = Assert.Single(result.SuspiciousFolders);   // вложенная папка с .exe не создаёт второй группы
+        Assert.Equal(new[] { dll, nestedExe, photo }.OrderBy(x => x).ToArray(), group.Files.OrderBy(x => x).ToArray());
+    }
+
+    [Fact]
+    public void SuspicionIsOff_WhenSkippingProgramFoldersIsOff()
+    {
+        var tools = Path.Combine(_drop, "Tools");
+        Touch(tools, "a.dll");
+
+        var result = BatchImporter.ExpandWithReport(new[] { _drop }, new ImportOptions(true, SkipProgramFolders: false));
+
+        Assert.Empty(result.SuspiciousFolders);
+        Assert.Single(result.Files);
+    }
+
+    [Fact]
+    public async Task ResolveSuspicious_Skip_RemovesTheirFiles_AndReportsTheFolders()
+    {
+        var lib = new LibraryPaths(Path.Combine(_tmp, "Vortex"));
+        lib.EnsureCreated();
+        var db = new VortexDatabase(lib.DatabasePath);
+        db.Initialize();
+        var batch = new BatchImporter(new ImportService(db, lib), lib, new DuplicateFinder(db, lib));
+
+        var tools = Path.Combine(_drop, "Tools");
+        Touch(tools, "a.dll");
+        Touch(Path.Combine(tools, "img"), "photo.jpg", "photo");
+        var (pdf, docx) = MakeLectures(_drop);
+
+        var plan = await batch.AnalyzeAsync(new[] { _drop }, options: Default);
+        var resolved = plan.ResolveSuspicious(SuspiciousHandling.Skip);
+
+        Assert.Equal(4, plan.Files.Count);
+        Assert.Equal(new[] { docx, pdf }.OrderBy(x => x).ToArray(), resolved.Files.OrderBy(x => x).ToArray());
+        Assert.Empty(resolved.SuspiciousFolders);
+        var skipped = Assert.Single(resolved.SkippedFolders);
+        Assert.Equal(tools, skipped.FolderPath);
+        Assert.Contains("по вашему решению", skipped.Reason);
+
+        var result = await batch.ImportAsync(resolved, DuplicateHandling.Skip);
+
+        Assert.Equal(2, result.ImportedCount);
+        Assert.Contains("пропущено папок: 1", result.Summary());
+    }
+
+    [Fact]
+    public async Task ResolveSuspicious_ImportAnyway_KeepsFiles()
+    {
+        var lib = new LibraryPaths(Path.Combine(_tmp, "Vortex"));
+        lib.EnsureCreated();
+        var db = new VortexDatabase(lib.DatabasePath);
+        db.Initialize();
+        var batch = new BatchImporter(new ImportService(db, lib), lib, new DuplicateFinder(db, lib));
+
+        var tools = Path.Combine(_drop, "Tools");
+        Touch(tools, "a.dll");
+        Touch(Path.Combine(tools, "img"), "photo.jpg", "photo");
+
+        var plan = await batch.AnalyzeAsync(new[] { _drop }, options: Default);
+        var resolved = plan.ResolveSuspicious(SuspiciousHandling.ImportAnyway);
+
+        Assert.Equal(2, resolved.Files.Count);
+        Assert.Empty(resolved.SuspiciousFolders);
+        Assert.Empty(resolved.SkippedFolders);
+
+        var result = await batch.ImportAsync(resolved, DuplicateHandling.Skip);
+        Assert.Equal(2, result.ImportedCount);       // .dll импортируется как обычный файл
+    }
+
+    [Fact]
+    public async Task ResolveSuspicious_Skip_AlsoDropsDuplicatesOfSkippedFiles()
+    {
+        var lib = new LibraryPaths(Path.Combine(_tmp, "Vortex"));
+        lib.EnsureCreated();
+        var db = new VortexDatabase(lib.DatabasePath);
+        db.Initialize();
+        var service = new ImportService(db, lib);
+        var batch = new BatchImporter(service, lib, new DuplicateFinder(db, lib));
+
+        // Такой файл уже есть в библиотеке, поэтому в подозрительной папке он будет «дубликатом»
+        var original = Touch(Path.Combine(_tmp, "elsewhere"), "photo.jpg", "same-content");
+        await service.ImportAsync(original);
+        var tools = Path.Combine(_drop, "Tools");
+        Touch(tools, "a.dll");
+        Touch(Path.Combine(tools, "img"), "copy.jpg", "same-content");
+
+        var plan = await batch.AnalyzeAsync(new[] { _drop }, options: Default);
+        Assert.Single(plan.Duplicates);
+
+        var resolved = plan.ResolveSuspicious(SuspiciousHandling.Skip);
+
+        Assert.Empty(resolved.Duplicates);          // пропущенный файл больше не мешает вопросом про дубликаты
+        Assert.Empty(resolved.Files);
+    }
+
+    // ---------- замечания: ничего не пропускается молча ----------
+
+    [Fact]
+    public void SubfoldersOff_ExplainsWhatWasNotTouched()
+    {
+        Touch(_drop, "a.txt");
+        Touch(Path.Combine(_drop, "Sub"), "b.txt");
+        Touch(Path.Combine(_drop, "Other"), "c.txt");
+
+        var result = BatchImporter.ExpandWithReport(new[] { _drop }, new ImportOptions(IncludeSubfolders: false, SkipProgramFolders: true));
+
+        var note = Assert.Single(result.Notes);
+        Assert.Contains("Вложенных папок не тронуто: 2", note);
+    }
+
+    [Fact]
+    public void HiddenAndSystemItems_AreCountedInNotes()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        Touch(_drop, "visible.txt");
+        var hidden = Touch(_drop, "Thumbs.db");
+        File.SetAttributes(hidden, FileAttributes.Hidden);
+
+        var result = BatchImporter.ExpandWithReport(new[] { _drop }, Default);
+
+        Assert.Single(result.Files);
+        Assert.Contains(result.Notes, n => n.Contains("Скрытых") && n.Contains("1"));
+    }
+
+    [Fact]
+    public void Notes_AppearInDetails()
+    {
+        var result = new BatchResult("id", new List<BatchItemResult>(), 0, false)
+        {
+            Notes = new[] { "Вложенных папок не тронуто: 2" }
+        };
+
+        Assert.Contains("Вложенных папок не тронуто: 2", result.DetailLines());
     }
 }

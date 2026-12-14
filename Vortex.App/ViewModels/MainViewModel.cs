@@ -9,6 +9,7 @@ using CommunityToolkit.Mvvm.Input;
 using Serilog;
 using Vortex.Core.Files;
 using Vortex.Core.Import;
+using Vortex.Core.Library;
 using Vortex.Core.Search;
 using Vortex.Core.Settings;
 
@@ -20,12 +21,13 @@ public partial class MainViewModel : ViewModelBase
     private readonly BatchImporter? _batch;
     private readonly FileRepository? _repo;
     private readonly TagIndexLoader? _indexLoader;
+    private readonly LibraryPaths? _libraryPaths;
     private readonly JsonSettingsStore? _store;
     private readonly AppSettings? _settings;
 
     private CancellationTokenSource? _cts;
     private string? _lastBatchId;
-    private BatchPlan? _pendingPlan;   // найдены дубликаты, ждём решения пользователя
+    private BatchPlan? _pendingPlan;   // ждём решения пользователя (подозрительные папки или дубликаты)
     private string _progressLabel = "Файл";
     private int _loadVersion;          // чтобы запоздавший ответ на старый клик не перезаписал свежий
     private bool _suppressTagChange;   // при программной смене выбора не перезагружать список
@@ -42,6 +44,13 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] private bool _importSubfolders = true;
     [ObservableProperty] private bool _skipProgramFolders = true;
     [ObservableProperty] private bool _hasPendingDuplicates;
+    [ObservableProperty] private bool _hasPendingSuspicious;
+    [ObservableProperty] private bool _askEachTime;
+    [ObservableProperty] private bool _hasSuspiciousList;
+    [ObservableProperty] private bool _hasDuplicateList;
+    [ObservableProperty] private IReadOnlyList<DecisionItem> _suspiciousItems = Array.Empty<DecisionItem>();
+    [ObservableProperty] private IReadOnlyList<DecisionItem> _duplicateItems = Array.Empty<DecisionItem>();
+    [ObservableProperty] private string _suspiciousPromptText = "";
     [ObservableProperty] private string _duplicatePromptText = "";
 
     [ObservableProperty] private IReadOnlyList<TagListItem> _tags = Array.Empty<TagListItem>();
@@ -69,6 +78,7 @@ public partial class MainViewModel : ViewModelBase
         _batch = batch;
         _repo = repo;
         _indexLoader = indexLoader;
+        _libraryPaths = new LibraryPaths(libraryRoot);
         _store = store;
         _settings = settings;
 
@@ -77,6 +87,7 @@ public partial class MainViewModel : ViewModelBase
         _deleteOriginals = settings.DeleteOriginalAfterImport;
         _importSubfolders = settings.ImportSubfolders;
         _skipProgramFolders = settings.SkipProgramFolders;
+        _askEachTime = settings.AskEachTime;
     }
 
     partial void OnDeleteOriginalsChanged(bool value) => SaveSettings(x => x.DeleteOriginalAfterImport = value);
@@ -84,6 +95,8 @@ public partial class MainViewModel : ViewModelBase
     partial void OnImportSubfoldersChanged(bool value) => SaveSettings(x => x.ImportSubfolders = value);
 
     partial void OnSkipProgramFoldersChanged(bool value) => SaveSettings(x => x.SkipProgramFolders = value);
+
+    partial void OnAskEachTimeChanged(bool value) => SaveSettings(x => x.AskEachTime = value);
 
     private void SaveSettings(Action<AppSettings> change)
     {
@@ -106,7 +119,7 @@ public partial class MainViewModel : ViewModelBase
     /// </summary>
     public async Task ImportAsync(IReadOnlyList<string> paths)
     {
-        if (_batch is null || IsImporting || HasPendingDuplicates || paths.Count == 0) return;
+        if (_batch is null || IsImporting || HasPendingDuplicates || HasPendingSuspicious || paths.Count == 0) return;
 
         IsImporting = true;
         CanUndo = false;
@@ -140,18 +153,50 @@ public partial class MainViewModel : ViewModelBase
             return;
         }
 
+        LogPlan(plan);
+
+        // Подозрительные папки: сначала спрашиваем про них, потом (если нужно) про дубликаты
+        if (plan.SuspiciousFolders.Count > 0)
+        {
+            var detailed = AskEachTime;
+            var built = await Task.Run(() => BuildSuspiciousItems(plan, detailed));
+            var more = !detailed && plan.SuspiciousFolders.Count > 5
+                ? $"{Environment.NewLine}…и ещё {plan.SuspiciousFolders.Count - 5}"
+                : "";
+
+            _pendingPlan = plan;
+            SuspiciousItems = detailed ? built.Items : Array.Empty<DecisionItem>();
+            HasSuspiciousList = detailed;
+            SuspiciousPromptText = detailed
+                ? $"Найдено папок с программными файлами: {plan.SuspiciousFolders.Count}. Отмеченные папки будут пропущены. Снимите галочку у тех, которые нужно импортировать."
+                : $"Найдено папок с программными файлами: {plan.SuspiciousFolders.Count}. Возможно, это программы или игры, которые лучше не раскладывать по частям."
+                  + Environment.NewLine + string.Join(Environment.NewLine, built.Preview) + more;
+            StatusText = "Нужно ваше решение";
+            HasPendingSuspicious = true;
+            FinishBusy();
+            return;
+        }
+
+        await ProceedWithPlanAsync(plan);
+    }
+
+    /// <summary>Дальше по плану: пустой план, дубликаты или сам импорт. Вызывающий уже выставил IsImporting.</summary>
+    private async Task ProceedWithPlanAsync(BatchPlan plan)
+    {
         if (plan.TotalCount == 0)
         {
             if (plan.SkippedFolders.Count > 0)
             {
                 StatusText = $"Нечего импортировать: пропущено папок {plan.SkippedFolders.Count}";
-                DetailsText = string.Join(Environment.NewLine, SkippedFolderText.Lines(plan.SkippedFolders).Take(5))
+                DetailsText = string.Join(Environment.NewLine,
+                                  SkippedFolderText.Lines(plan.SkippedFolders).Concat(plan.Notes).Take(6))
                               + Environment.NewLine
                               + "Чтобы импортировать содержимое такой папки, выключите «Пропускать папки программ и проектов».";
             }
             else
             {
                 StatusText = "Нет файлов для импорта";
+                DetailsText = string.Join(Environment.NewLine, plan.Notes);
             }
 
             FinishBusy();
@@ -160,10 +205,19 @@ public partial class MainViewModel : ViewModelBase
 
         if (plan.Duplicates.Count > 0)
         {
+            var detailed = AskEachTime && _libraryPaths is not null;
+            var items = detailed
+                ? await Task.Run(() => BuildDuplicateItems(plan, _libraryPaths!))
+                : Array.Empty<DecisionItem>();
+
             _pendingPlan = plan;
-            DuplicatePromptText = plan.Files.Count == 1
-                ? $"Этот файл уже есть в библиотеке как «{plan.Duplicates.Values.First().Name}». Пропустить его?"
-                : $"Найдено дубликатов: {plan.Duplicates.Count} из {plan.TotalCount}. Эти файлы уже есть в библиотеке.";
+            DuplicateItems = items;
+            HasDuplicateList = detailed;
+            DuplicatePromptText = detailed
+                ? $"Найдено дубликатов: {plan.Duplicates.Count} из {plan.TotalCount}. Отмеченные файлы будут пропущены. Снимите галочку у тех, которые нужно импортировать всё равно."
+                : plan.Files.Count == 1
+                    ? $"Этот файл уже есть в библиотеке как «{plan.Duplicates.Values.First().Name}». Пропустить его?"
+                    : $"Найдено дубликатов: {plan.Duplicates.Count} из {plan.TotalCount}. Эти файлы уже есть в библиотеке.";
             StatusText = "Нужно ваше решение";
             HasPendingDuplicates = true;
             FinishBusy();
@@ -175,32 +229,138 @@ public partial class MainViewModel : ViewModelBase
         await RunImportAsync(plan, DuplicateHandling.Skip);
     }
 
-    [RelayCommand]
-    private async Task SkipDuplicatesAsync() => await ResolvePendingAsync(DuplicateHandling.Skip);
+    /// <summary>Всё, что Vortex решил не трогать, и почему, остаётся в журнале приложения.</summary>
+    private static void LogPlan(BatchPlan plan)
+    {
+        foreach (var folder in plan.SkippedFolders)
+            Log.Information("Пропущена папка {Folder}: {Reason}", folder.FolderPath, folder.Reason);
+
+        foreach (var folder in plan.SuspiciousFolders)
+            Log.Information("Подозрительная папка {Folder}: {Reason}, файлов внутри: {Count}",
+                folder.FolderPath, folder.Reason, folder.Files.Count);
+
+        foreach (var note in plan.Notes)
+            Log.Information("Импорт, заметка: {Note}", note);
+    }
 
     [RelayCommand]
-    private async Task ImportDuplicatesAsync() => await ResolvePendingAsync(DuplicateHandling.ImportAnyway);
+    private async Task SkipSuspiciousAsync()
+        => await ResolveSuspiciousAsync(plan => plan.ResolveSuspicious(SuspiciousHandling.Skip));
+
+    [RelayCommand]
+    private async Task ImportSuspiciousAsync()
+        => await ResolveSuspiciousAsync(plan => plan.ResolveSuspicious(SuspiciousHandling.ImportAnyway));
+
+    [RelayCommand]
+    private async Task ApplySuspiciousSelectionAsync()
+    {
+        var skip = SuspiciousItems.Where(i => i.Skip).Select(i => i.Key).ToList();
+        await ResolveSuspiciousAsync(plan => plan.ResolveSuspicious(skip));
+    }
+
+    [RelayCommand]
+    private void CancelSuspicious()
+    {
+        _pendingPlan = null;
+        HasPendingSuspicious = false;
+        HasSuspiciousList = false;
+        SuspiciousItems = Array.Empty<DecisionItem>();
+        SuspiciousPromptText = "";
+        StatusText = "Импорт отменён";
+    }
+
+    private async Task ResolveSuspiciousAsync(Func<BatchPlan, BatchPlan> resolve)
+    {
+        var plan = _pendingPlan;
+        if (plan is null || _batch is null) return;
+
+        _pendingPlan = null;
+        HasPendingSuspicious = false;
+        HasSuspiciousList = false;
+        SuspiciousItems = Array.Empty<DecisionItem>();
+        SuspiciousPromptText = "";
+
+        IsImporting = true;
+        await ProceedWithPlanAsync(resolve(plan));
+    }
+
+    /// <summary>Строки для окна решений: описание каждой подозрительной папки. В коротком режиме только первые пять.</summary>
+    private static (IReadOnlyList<DecisionItem> Items, IReadOnlyList<string> Preview) BuildSuspiciousItems(
+        BatchPlan plan, bool all)
+    {
+        var items = new List<DecisionItem>();
+        var preview = new List<string>();
+        var take = all ? plan.SuspiciousFolders.Count : Math.Min(5, plan.SuspiciousFolders.Count);
+
+        foreach (var folder in plan.SuspiciousFolders.Take(take))
+        {
+            var summary = DecisionDescriber.Summarize(folder.Files);
+            var leaf = Path.GetFileName(Path.TrimEndingDirectorySeparator(folder.FolderPath));
+
+            items.Add(new DecisionItem(
+                folder.FolderPath,
+                folder.FolderPath,
+                "Причина: " + folder.Reason,
+                $"Внутри: {summary.Line}; например: {string.Join(", ", summary.SampleNames)}",
+                skip: true));
+
+            preview.Add($"«{leaf}»: {folder.Reason}. Внутри: {summary.Line}");
+        }
+
+        return (items, preview);
+    }
+
+    /// <summary>Строки для сравнения дубликатов: где лежит новый файл и где уже лежащий в библиотеке.</summary>
+    private static IReadOnlyList<DecisionItem> BuildDuplicateItems(BatchPlan plan, LibraryPaths library)
+    {
+        var items = new List<DecisionItem>();
+
+        foreach (var (path, existing) in plan.Duplicates.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            var (newLine, existingLine) = DecisionDescriber.DescribeDuplicate(path, existing, library);
+            items.Add(new DecisionItem(path, Path.GetFileName(path), newLine, existingLine, skip: true));
+        }
+
+        return items;
+    }
+
+    [RelayCommand]
+    private async Task SkipDuplicatesAsync() => await ResolvePendingAsync(null, DuplicateHandling.Skip);
+
+    [RelayCommand]
+    private async Task ImportDuplicatesAsync() => await ResolvePendingAsync(null, DuplicateHandling.ImportAnyway);
+
+    [RelayCommand]
+    private async Task ApplyDuplicateSelectionAsync()
+    {
+        var skip = DuplicateItems.Where(i => i.Skip).Select(i => i.Key).ToList();
+        await ResolvePendingAsync(plan => plan.ResolveDuplicates(skip), DuplicateHandling.Skip);
+    }
 
     [RelayCommand]
     private void CancelDuplicates()
     {
         _pendingPlan = null;
         HasPendingDuplicates = false;
+        HasDuplicateList = false;
+        DuplicateItems = Array.Empty<DecisionItem>();
         DuplicatePromptText = "";
         StatusText = "Импорт отменён";
     }
 
-    private async Task ResolvePendingAsync(DuplicateHandling handling)
+    private async Task ResolvePendingAsync(Func<BatchPlan, BatchPlan>? adjust, DuplicateHandling handling)
     {
         var plan = _pendingPlan;
         if (plan is null || _batch is null) return;
 
         _pendingPlan = null;
         HasPendingDuplicates = false;
+        HasDuplicateList = false;
+        DuplicateItems = Array.Empty<DecisionItem>();
         DuplicatePromptText = "";
 
         IsImporting = true;
-        await RunImportAsync(plan, handling);
+        await RunImportAsync(adjust is null ? plan : adjust(plan), handling);
     }
 
     /// <summary>Сам импорт по готовому плану. Вызывающий уже выставил IsImporting.</summary>
@@ -225,7 +385,7 @@ public partial class MainViewModel : ViewModelBase
 
             _lastBatchId = result.BatchId;
             StatusText = result.Summary();
-            DetailsText = string.Join(Environment.NewLine, result.DetailLines(5));
+            DetailsText = string.Join(Environment.NewLine, result.DetailLines(6));
             CanUndo = result.ImportedCount > 0;
 
             Log.Information("Пакетный импорт {Batch}: {Summary}", result.BatchId, result.Summary());

@@ -24,7 +24,7 @@ public partial class MainWindow : Window
 
     private void OnDragOver(object? sender, DragEventArgs e)
     {
-        var canDrop = DataContext is MainViewModel { IsImporting: false, HasPendingDuplicates: false }
+        var canDrop = DataContext is MainViewModel { IsImporting: false, HasPendingDuplicates: false, HasPendingSuspicious: false }
                       && e.DataTransfer.TryGetFiles() is not null;
 
         e.DragEffects = canDrop ? DragDropEffects.Copy : DragDropEffects.None;
