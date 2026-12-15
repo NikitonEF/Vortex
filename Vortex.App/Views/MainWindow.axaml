@@ -104,6 +104,10 @@
 
         <!-- Настройка удаления оригиналов -->
         <StackPanel Grid.Row="2" Spacing="4">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Content="Проверить библиотеку" Command="{Binding CheckIntegrityCommand}" IsEnabled="{Binding !IsImporting}" />
+                <CheckBox Content="Проверять содержимое файлов (долго)" IsChecked="{Binding VerifyContent}" IsEnabled="{Binding !IsImporting}" />
+            </StackPanel>
             <CheckBox Content="Заходить во вложенные папки"
                       IsChecked="{Binding ImportSubfolders}"
                       IsEnabled="{Binding !IsImporting}" />

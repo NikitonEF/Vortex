@@ -22,6 +22,7 @@ public partial class MainViewModel : ViewModelBase
     private readonly FileRepository? _repo;
     private readonly TagIndexLoader? _indexLoader;
     private readonly SearchLog? _searchLog;
+    private readonly IntegrityChecker? _integrity;
     private readonly LibraryPaths? _libraryPaths;
     private readonly JsonSettingsStore? _store;
     private readonly AppSettings? _settings;
@@ -50,6 +51,7 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] private bool _hasPendingDuplicates;
     [ObservableProperty] private bool _hasPendingSuspicious;
     [ObservableProperty] private bool _askEachTime;
+    [ObservableProperty] private bool _verifyContent;   // пересчитывать SHA-256 при проверке библиотеки (долго)
     [ObservableProperty] private bool _hasSuspiciousList;
     [ObservableProperty] private bool _hasDuplicateList;
     [ObservableProperty] private IReadOnlyList<DecisionItem> _suspiciousItems = Array.Empty<DecisionItem>();
@@ -76,13 +78,15 @@ public partial class MainViewModel : ViewModelBase
 
     public MainViewModel(
         string libraryRoot, ImportService service, BatchImporter batch, FileRepository repo,
-        TagIndexLoader indexLoader, SearchLog searchLog, JsonSettingsStore store, AppSettings settings)
+        TagIndexLoader indexLoader, SearchLog searchLog, IntegrityChecker integrity,
+        JsonSettingsStore store, AppSettings settings)
     {
         _service = service;
         _batch = batch;
         _repo = repo;
         _indexLoader = indexLoader;
         _searchLog = searchLog;
+        _integrity = integrity;
         _libraryPaths = new LibraryPaths(libraryRoot);
         _store = store;
         _settings = settings;
@@ -580,6 +584,55 @@ public partial class MainViewModel : ViewModelBase
     private static FileListItem ToListItem(FileRow r)
         => new(r.Id, r.Name,
             $"{r.RelPath}  ·  {SizeFormat.Format(r.SizeBytes)}  ·  {r.AddedAtUtc.ToLocalTime():dd.MM.yyyy HH:mm}");
+
+    /// <summary>
+    /// Сверка базы и папки Library: файл без записи, запись без файла, другой размер (и по желанию содержимое).
+    /// Только отчёт: ничего не исправляется и не удаляется.
+    /// </summary>
+    [RelayCommand]
+    private async Task CheckIntegrityAsync()
+    {
+        if (_integrity is null || IsImporting || HasPendingDuplicates || HasPendingSuspicious) return;
+
+        var undoWasAvailable = CanUndo;
+        IsImporting = true;
+        CanUndo = false;
+        DetailsText = "";
+        ProgressValue = 0;
+        StatusText = "Проверка библиотеки…";
+
+        _cts = new CancellationTokenSource();
+        var token = _cts.Token;
+        var verify = VerifyContent;
+        var progress = new Progress<(int Done, int Total)>(p =>
+        {
+            if (!IsImporting) return;
+            ProgressValue = p.Total == 0 ? 0 : 100.0 * p.Done / p.Total;
+            StatusText = $"Проверка содержимого: {p.Done} из {p.Total}";
+        });
+
+        try
+        {
+            var report = await Task.Run(() => _integrity.CheckAsync(verify, progress, token));
+
+            StatusText = report.Summary();
+            DetailsText = string.Join(Environment.NewLine, report.Lines(8));
+
+            foreach (var issue in report.Issues.Take(200))
+                Log.Warning("Целостность библиотеки: {Message}", issue.Message);
+            Log.Information("Проверка целостности: {Summary}", report.Summary());
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Сбой проверки целостности");
+            StatusText = $"Ошибка проверки: {ex.Message}";
+        }
+        finally
+        {
+            FinishBusy();
+            CanUndo = undoWasAvailable && _lastBatchId is not null;
+        }
+    }
 
     [RelayCommand]
     private void Cancel() => _cts?.Cancel();

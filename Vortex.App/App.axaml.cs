@@ -107,7 +107,8 @@ public partial class App : Application
         var repo = new FileRepository(db);
         var indexLoader = new TagIndexLoader(db);
         var searchLog = new SearchLog(db);
-        var viewModel = new MainViewModel(paths.Root, service, batch, repo, indexLoader, searchLog, store, settings);
+        var integrity = new IntegrityChecker(db, paths);
+        var viewModel = new MainViewModel(paths.Root, service, batch, repo, indexLoader, searchLog, integrity, store, settings);
         return new MainWindow(viewModel);
     }
 }
