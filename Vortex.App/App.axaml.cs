@@ -2,9 +2,11 @@
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Serilog;
+using System;
 using Vortex.App.Services;
 using Vortex.App.ViewModels;
 using Vortex.App.Views;
+using Vortex.Core.Backup;
 using Vortex.Core.Files;
 using Vortex.Core.Import;
 using Vortex.Core.Library;
@@ -68,6 +70,7 @@ public partial class App : Application
     private static VortexDatabase InitDatabase(LibraryPaths paths)
     {
         var db = new VortexDatabase(paths.DatabasePath);
+        CreateBackup(db, paths);   // до миграций: копия «как было»
         var version = db.Initialize();
         Log.Information("База данных: {Path}, версия схемы {Version}", db.FilePath, version);
 
@@ -76,6 +79,24 @@ public partial class App : Application
             Log.Warning("Прерванных операций после прошлого запуска: {Count}", interrupted);
 
         return db;
+    }
+
+    /// <summary>Сбой резервного копирования не должен мешать запуску: только запись в журнал.</summary>
+    private static void CreateBackup(VortexDatabase db, LibraryPaths paths)
+    {
+        try
+        {
+            var result = new BackupService(db, paths).CreateIfDue();
+            if (result.Created is not null)
+                Log.Information("Резервная копия базы: {Path} ({Size} байт), старых удалено: {Deleted}",
+                    result.Created.Path, result.Created.SizeBytes, result.Deleted);
+            else
+                Log.Information("Резервная копия не нужна: {Reason}", result.SkippedReason);
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Не удалось создать резервную копию базы");
+        }
     }
 
     private static MainWindow CreateMainWindow(
