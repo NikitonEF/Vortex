@@ -15,6 +15,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Vortex.AI\Vortex.AI.csproj" />
     <ProjectReference Include="..\Vortex.Core\Vortex.Core.csproj" />
     <ProjectReference Include="..\Vortex.Data\Vortex.Data.csproj" />
   </ItemGroup>

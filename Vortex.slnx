@@ -1,4 +1,5 @@
 <Solution>
+  <Project Path="Vortex.AI/Vortex.AI.csproj" Id="97ded7d6-1cad-4114-827f-4cb0376f3e66" />
   <Project Path="Vortex.App/Vortex.App.csproj" />
   <Project Path="Vortex.Core/Vortex.Core.csproj" Id="3bc8d43a-ccbb-4c4d-bc19-1e00ceb5cde2" />
   <Project Path="Vortex.Data/Vortex.Data.csproj" Id="6bfffd0a-7891-4168-93c1-958d749a4d36" />
