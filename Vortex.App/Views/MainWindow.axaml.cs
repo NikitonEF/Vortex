@@ -1,6 +1,7 @@
 ﻿using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Vortex.App.ViewModels;
 
@@ -20,6 +21,21 @@ public partial class MainWindow : Window
     {
         DataContext = viewModel;
         Opened += async (_, _) => await viewModel.RefreshAsync();
+        Closed += (_, _) => viewModel.Shutdown();   // останавливает ИИ-сервер при закрытии окна
+    }
+
+    private async void OnPickAiFolder(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "Папка с llama-server.exe и моделями",
+            AllowMultiple = false
+        });
+
+        var path = folders.FirstOrDefault()?.TryGetLocalPath();
+        if (path is not null) vm.SetAiFolder(path);
     }
 
     private void OnDragOver(object? sender, DragEventArgs e)

@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Collections.Generic;
@@ -7,6 +8,7 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Serilog;
+using Vortex.AI;
 using Vortex.Core.Files;
 using Vortex.Core.Import;
 using Vortex.Core.Library;
@@ -23,6 +25,8 @@ public partial class MainViewModel : ViewModelBase
     private readonly TagIndexLoader? _indexLoader;
     private readonly SearchLog? _searchLog;
     private readonly IntegrityChecker? _integrity;
+    private LlamaServerHost? _ai;
+    private CancellationTokenSource? _aiStartCts;
     private readonly LibraryPaths? _libraryPaths;
     private readonly JsonSettingsStore? _store;
     private readonly AppSettings? _settings;
@@ -51,6 +55,10 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] private bool _hasPendingDuplicates;
     [ObservableProperty] private bool _hasPendingSuspicious;
     [ObservableProperty] private bool _askEachTime;
+    [ObservableProperty] private string _aiFolder = "";
+    [ObservableProperty] private string _aiStatusText = "ИИ-сервер не запущен";
+    [ObservableProperty] private bool _isAiRunning;
+    [ObservableProperty] private bool _isAiBusy;
     [ObservableProperty] private bool _verifyContent;   // пересчитывать SHA-256 при проверке библиотеки (долго)
     [ObservableProperty] private bool _hasSuspiciousList;
     [ObservableProperty] private bool _hasDuplicateList;
@@ -97,6 +105,7 @@ public partial class MainViewModel : ViewModelBase
         _importSubfolders = settings.ImportSubfolders;
         _skipProgramFolders = settings.SkipProgramFolders;
         _askEachTime = settings.AskEachTime;
+        _aiFolder = settings.AiFolder ?? "";
     }
 
     partial void OnDeleteOriginalsChanged(bool value) => SaveSettings(x => x.DeleteOriginalAfterImport = value);
@@ -632,6 +641,118 @@ public partial class MainViewModel : ViewModelBase
             FinishBusy();
             CanUndo = undoWasAvailable && _lastBatchId is not null;
         }
+    }
+
+    // ---------- ИИ-сервер (временная панель для проверки L2.2) ----------
+
+    /// <summary>Запоминает папку с llama-server и моделями и сразу показывает, что в ней найдено.</summary>
+    public void SetAiFolder(string path)
+    {
+        AiFolder = path;
+        SaveSettings(x => x.AiFolder = path);
+
+        try
+        {
+            var options = LlamaServerOptions.FromFolder(path);
+            AiStatusText = $"Найдено: {Path.GetFileName(options.ExecutablePath)}, модель {Path.GetFileName(options.ModelPath)}, "
+                           + (options.MmprojPath is null ? "без mmproj (только текст)" : Path.GetFileName(options.MmprojPath));
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            AiStatusText = ex.Message;
+        }
+    }
+
+    [RelayCommand]
+    private async Task StartAiAsync()
+    {
+        if (IsAiBusy || IsAiRunning) return;
+
+        if (string.IsNullOrWhiteSpace(AiFolder))
+        {
+            AiStatusText = "Сначала выберите папку с llama-server и моделями";
+            return;
+        }
+
+        IsAiBusy = true;
+        AiStatusText = "Запуск ИИ-сервера, модель загружается…";
+        _aiStartCts = new CancellationTokenSource();
+        var token = _aiStartCts.Token;
+        var clock = Stopwatch.StartNew();
+        LlamaServerHost? host = null;
+
+        try
+        {
+            var options = LlamaServerOptions.FromFolder(AiFolder);
+            host = new LlamaServerHost(options);
+            host.LogLine += line => Log.Debug("llama-server: {Line}", line);
+
+            await host.StartAsync(token);
+
+            _ai = host;
+            IsAiRunning = true;
+            AiStatusText = $"ИИ-сервер работает: {host.BaseUri} (запуск {clock.Elapsed.TotalSeconds:0.0} с, модель {Path.GetFileName(options.ModelPath)})";
+            Log.Information("ИИ-сервер запущен: {Uri}, процесс {Pid}, запуск {Seconds:0.0} с",
+                host.BaseUri, host.LastProcessId, clock.Elapsed.TotalSeconds);
+        }
+        catch (OperationCanceledException)
+        {
+            AiStatusText = "Запуск ИИ-сервера отменён";
+            if (host is not null) await host.DisposeAsync();
+        }
+        catch (Exception ex) when (ex is EmbedderException or FileNotFoundException or DirectoryNotFoundException)
+        {
+            Log.Warning(ex, "Не удалось запустить ИИ-сервер");
+            AiStatusText = ex.Message;
+            if (host is not null) await host.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Сбой запуска ИИ-сервера");
+            AiStatusText = $"Ошибка: {ex.Message}";
+            if (host is not null) await host.DisposeAsync();
+        }
+        finally
+        {
+            IsAiBusy = false;
+            _aiStartCts?.Dispose();
+            _aiStartCts = null;
+        }
+    }
+
+    [RelayCommand]
+    private async Task StopAiAsync()
+    {
+        var host = _ai;
+        if (host is null || IsAiBusy) return;
+
+        IsAiBusy = true;
+        try
+        {
+            await host.DisposeAsync();
+        }
+        finally
+        {
+            _ai = null;
+            IsAiRunning = false;
+            IsAiBusy = false;
+            AiStatusText = "ИИ-сервер остановлен";
+            Log.Information("ИИ-сервер остановлен");
+        }
+    }
+
+    /// <summary>
+    /// При закрытии окна: останавливает сервер. Ожидание вынесено в фоновый поток, иначе ожидание в потоке интерфейса
+    /// могло бы заблокироваться само на себе. Если сервер всё же не успел остановиться, его добьёт Job Object.
+    /// </summary>
+    public void Shutdown()
+    {
+        _aiStartCts?.Cancel();
+
+        var host = _ai;
+        _ai = null;
+        if (host is not null)
+            Task.Run(() => host.DisposeAsync().AsTask()).GetAwaiter().GetResult();
     }
 
     [RelayCommand]

@@ -21,4 +21,7 @@ public sealed class AppSettings
     /// Выключено: один короткий вопрос на весь пакет.
     /// </summary>
     public bool AskEachTime { get; set; }
+
+    /// <summary>Папка с llama-server.exe и моделями (временная настройка до автоматической докачки моделей, шаг L2.4).</summary>
+    public string? AiFolder { get; set; }
 }
